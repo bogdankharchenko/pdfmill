@@ -115,9 +115,9 @@ describe("/pdf/images", () => {
     const predicted = all.images.find((i) => i.width === 4)!.id;
     const res = await images({ source: { base64: b64(bytes) }, ids: [refs.photo, refs.cmyk, predicted, 999999], store: false });
     const files = res.files!;
-    expect(files[0]).toMatchObject({ id: refs.photo, mimeType: "image/jpeg", converted: false, width: 640, height: 480 });
+    expect(files[0]).toMatchObject({ id: refs.photo, page: 1, mimeType: "image/jpeg", converted: false, width: 640, height: 480 });
     expect(fromB64((files[0] as { base64: string }).base64)).toEqual(fixture("TEST_PHOTO"));
-    expect(files[1]).toMatchObject({ id: refs.cmyk, mimeType: "image/jpeg", converted: true });
+    expect(files[1]).toMatchObject({ id: refs.cmyk, page: 2, mimeType: "image/jpeg", converted: true });
     expect(isJpeg(fromB64((files[1] as { base64: string }).base64))).toBe(true);
     expect(files[2]).toMatchObject({ id: predicted, mimeType: "image/jpeg", converted: true });
     expect(files[3]).toEqual({ id: 999999, error: "No picture 999999 on the pages read" });

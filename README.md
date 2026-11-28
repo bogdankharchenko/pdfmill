@@ -94,7 +94,7 @@ npx wrangler r2 bucket lifecycle add pdfmill expire-extracted extracted/ --expir
 
 `wrangler.jsonc` binds Cloudflare Images as `IMAGES`. `/pdf/images` uses it for previews and to turn pictures into JPEG; it is billed as image transformations (5,000 unique a month free, then $0.50 per 1,000). Remove the binding and the endpoint still lists pictures and returns stored JPEGs as they are, but gives no previews, and other pictures come back as PNG only with `"format": "original"`.
 
-The two expiry rules cover where the API saves results by default: `outputs/` (`create`, `edit`, `merge`, `split`) and `extracted/` (`/pdf/extract`). Seven days matches the longest download link (`linkTtl` max), so a link and its file go away together. Files saved under a key or prefix you choose (e.g. `output.key: "invoices/42.pdf"`) and files you put in R2 yourself (templates, fonts) are kept. Check the rules with `npx wrangler r2 bucket lifecycle list pdfmill`; R2 deletes expired files within about a day of their expiry.
+The two expiry rules cover where the API saves results by default: `outputs/` (`create`, `edit`, `merge`, `split`) and `extracted/` (`/pdf/extract`, `/pdf/images`). Seven days matches the longest download link (`linkTtl` max), so a link and its file go away together. Files saved under a key or prefix you choose (e.g. `output.key: "invoices/42.pdf"`) and files you put in R2 yourself (templates, fonts) are kept. Check the rules with `npx wrangler r2 bucket lifecycle list pdfmill`; R2 deletes expired files within about a day of their expiry.
 
 Optional: `npx wrangler secret put SIGNING_KEY` — a separate key for download links (defaults to `API_KEY`). Changing it voids all links already handed out.
 
@@ -280,7 +280,7 @@ A locked PDF sent without its password returns only `{ "pageCount", "encrypted":
                "preview": { "mimeType": "image/jpeg", "width": 256, "height": 171, "base64": "…" } }],
   "skipped": { "small": 4, "overLimit": 0 },
   "previewsAvailable": true,
-  "files": [{ "id": 41, "mimeType": "image/jpeg", "width": 2400, "height": 1600, "size": 812345, "converted": false,
+  "files": [{ "id": 41, "page": 1, "mimeType": "image/jpeg", "width": 2400, "height": 1600, "size": 812345, "converted": false,
               "key": "extracted/<uuid>/page-1-image-41.jpg", "url": "…", "expiresAt": "…" },
             { "id": 7, "error": "No picture 7 on the pages read" }] }
 ```

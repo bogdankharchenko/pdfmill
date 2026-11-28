@@ -457,7 +457,7 @@ app.post("/pdf/images", async (c) => {
               return { key, ...(await signedUrl(c.env, origin, key, req.linkTtl)) };
             })()
           : { base64: bytesToBase64(data) };
-        result.files.push({ id, mimeType, width: e.width, height: e.height, size: data.length, converted, ...file });
+        result.files.push({ id, page: e.page, mimeType, width: e.width, height: e.height, size: data.length, converted, ...file });
       } catch (err) {
         if (!(err instanceof HttpError)) console.error(err);
         result.files.push({ id, error: (err as Error).message });

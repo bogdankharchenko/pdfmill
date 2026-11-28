@@ -234,6 +234,7 @@ const PdfImageInfo = z
 
 const imageFileShape = {
   id: z.number().int(),
+  page: z.number().int().describe("First page it is drawn on."),
   mimeType: z.enum(["image/jpeg", "image/png"]),
   width: z.number().int(),
   height: z.number().int(),

@@ -1,0 +1,189 @@
+import { PDFDocument, PDFHexString, PDFName, PDFRef, drawObject, popGraphicsState, pushGraphicsState, scale, translate } from "@cantoo/pdf-lib";
+import { env } from "cloudflare:workers";
+import { describe, expect, it } from "vitest";
+import { inventory, toPixels } from "../src/pdfImages";
+import { ImagesResponse } from "../src/replies";
+import { b64, bucket, call, json, post } from "./helpers";
+
+const fixture = (name: "TEST_PHOTO" | "TEST_CMYK" | "TEST_LOGO") => Uint8Array.from(atob((env as unknown as Record<string, string>)[name]), (ch) => ch.charCodeAt(0));
+const isJpeg = (bytes: Uint8Array) => bytes[0] === 0xff && bytes[1] === 0xd8;
+const fromB64 = (s: string) => Uint8Array.from(atob(s), (ch) => ch.charCodeAt(0));
+
+/** Draws an image XObject by ref on a page, at its own size in points. */
+function drawRef(doc: PDFDocument, pageIndex: number, ref: PDFRef, w: number, h: number, x = 0, y = 0) {
+  const page = doc.getPage(pageIndex);
+  const name = page.node.newXObject("Img", ref);
+  page.pushOperators(pushGraphicsState(), translate(x, y), scale(w, h), drawObject(name), popGraphicsState());
+}
+
+/** A 4 × 2 RGB image stored with a PNG predictor (Up filter on row 2), as many PDF writers do. */
+function predictedRgb(doc: PDFDocument): PDFRef {
+  const row1 = [1, 10, 20, 30, 0, 0, 0, 0, 0, 0, 0, 0, 0]; // Sub filter: each pixel adds the one before
+  const row2 = [2, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5]; // Up filter: adds the row above
+  const stream = doc.context.flateStream(Uint8Array.from([...row1, ...row2]), {
+    Type: "XObject",
+    Subtype: "Image",
+    Width: 4,
+    Height: 2,
+    ColorSpace: "DeviceRGB",
+    BitsPerComponent: 8,
+    DecodeParms: { Predictor: 15, Colors: 3, Columns: 4 },
+  });
+  return doc.context.register(stream);
+}
+
+/** A 1-bit two-colour palette image, 8 × 1: red, green, red, … */
+function indexedImage(doc: PDFDocument): PDFRef {
+  const cs = doc.context.obj([PDFName.of("Indexed"), PDFName.of("DeviceRGB"), 1, PDFHexString.of("FF000000FF00")]);
+  const stream = doc.context.flateStream(Uint8Array.of(0b01010101), { Type: "XObject", Subtype: "Image", Width: 8, Height: 1, ColorSpace: cs, BitsPerComponent: 1 });
+  return doc.context.register(stream);
+}
+
+/** Page 1: photo + logo. Page 2: the logo again, a CMYK photo and a predicted image. Page 3: the photo inside a form XObject (an embedded page). */
+async function brochure() {
+  const doc = await PDFDocument.create();
+  const photo = await doc.embedJpg(fixture("TEST_PHOTO"));
+  const logo = await doc.embedJpg(fixture("TEST_LOGO"));
+  const cmyk = await doc.embedJpg(fixture("TEST_CMYK"));
+  const p1 = doc.addPage([612, 792]);
+  p1.drawImage(photo, { x: 50, y: 300, width: 320, height: 240 });
+  p1.drawImage(logo, { x: 50, y: 700, width: 60, height: 30 });
+  const p2 = doc.addPage([612, 792]);
+  p2.drawImage(logo, { x: 50, y: 700, width: 60, height: 30 });
+  p2.drawImage(cmyk, { x: 50, y: 300, width: 250, height: 200 });
+  drawRef(doc, 1, predictedRgb(doc), 40, 20, 400, 100);
+  drawRef(doc, 1, indexedImage(doc), 40, 5, 400, 50);
+
+  const inner = await PDFDocument.create();
+  inner.addPage([300, 300]).drawImage(await inner.embedJpg(fixture("TEST_PHOTO")), { x: 0, y: 0, width: 300, height: 225 });
+  const [form] = await doc.embedPdf(await inner.save());
+  doc.addPage([612, 792]).drawPage(form, { x: 100, y: 100 });
+  return { bytes: await doc.save(), refs: { photo: photo.ref.objectNumber, logo: logo.ref.objectNumber, cmyk: cmyk.ref.objectNumber } };
+}
+
+async function images(body: Record<string, unknown>): Promise<ImagesResponse> {
+  const res = await json<ImagesResponse>(post("/pdf/images", body));
+  ImagesResponse.parse(res);
+  return res;
+}
+
+describe("/pdf/images", () => {
+  it("lists each picture once, with its pages, and drops stencils", async () => {
+    const { bytes, refs } = await brochure();
+    const res = await images({ source: { base64: b64(bytes) } });
+    expect(res.pageCount).toBe(3);
+    expect(res.pagesRead).toEqual([1, 2, 3]);
+    const byId = new Map(res.images.map((i) => [i.id, i]));
+    expect(byId.get(refs.photo)).toMatchObject({ page: 1, pages: [1], width: 640, height: 480, filter: "DCTDecode", available: true });
+    expect(byId.get(refs.logo)).toMatchObject({ page: 1, pages: [1, 2], width: 120, height: 60 });
+    expect(byId.get(refs.cmyk)).toMatchObject({ page: 2, colorSpace: "DeviceCMYK", components: 4, available: true });
+    // The photo inside the embedded page is its own object, found through the form XObject.
+    expect(res.images.filter((i) => i.page === 3 && i.width === 640)).toHaveLength(1);
+    expect(res.images.find((i) => i.width === 8 && i.height === 1)).toMatchObject({ colorSpace: "Indexed", available: true });
+    expect(res.images).toHaveLength(6);
+    expect(res.previewsAvailable).toBe(true);
+  });
+
+  it("leaves out small pictures and caps the list, counting both", async () => {
+    const { bytes, refs } = await brochure();
+    const res = await images({ source: { base64: b64(bytes) }, minSide: 100, limit: 2 });
+    expect(res.images.map((i) => i.id)).toEqual([refs.photo, refs.cmyk]);
+    expect(res.skipped).toEqual({ small: 3, overLimit: 1 });
+    expect(res.images.every((i) => i.preview === undefined)).toBe(true);
+  });
+
+  it("reads only the pages asked for, up to maxPages", async () => {
+    const { bytes } = await brochure();
+    const res = await images({ source: { base64: b64(bytes) }, pages: "2-3", maxPages: 1 });
+    expect(res.pagesRead).toEqual([2]);
+    expect(res.images.every((i) => i.page === 2)).toBe(true);
+  });
+
+  it("adds JPEG previews, long side as asked, up to previewLimit", async () => {
+    const { bytes, refs } = await brochure();
+    const res = await images({ source: { base64: b64(bytes) }, minSide: 100, preview: 128, previewLimit: 1 });
+    const [first, second] = res.images;
+    expect(first.id).toBe(refs.photo);
+    expect(first.preview).toMatchObject({ mimeType: "image/jpeg", width: 128, height: 96 });
+    expect(isJpeg(fromB64(first.preview!.base64))).toBe(true);
+    expect(second.preview).toBeUndefined();
+  });
+
+  it("returns a stored JPEG byte for byte, and converts the rest to JPEG", async () => {
+    const { bytes, refs } = await brochure();
+    const all = await images({ source: { base64: b64(bytes) } });
+    const predicted = all.images.find((i) => i.width === 4)!.id;
+    const res = await images({ source: { base64: b64(bytes) }, ids: [refs.photo, refs.cmyk, predicted, 999999], store: false });
+    const files = res.files!;
+    expect(files[0]).toMatchObject({ id: refs.photo, mimeType: "image/jpeg", converted: false, width: 640, height: 480 });
+    expect(fromB64((files[0] as { base64: string }).base64)).toEqual(fixture("TEST_PHOTO"));
+    expect(files[1]).toMatchObject({ id: refs.cmyk, mimeType: "image/jpeg", converted: true });
+    expect(isJpeg(fromB64((files[1] as { base64: string }).base64))).toBe(true);
+    expect(files[2]).toMatchObject({ id: predicted, mimeType: "image/jpeg", converted: true });
+    expect(files[3]).toEqual({ id: 999999, error: "No picture 999999 on the pages read" });
+  });
+
+  it('with format "original", gives PNG for decoded pictures and refuses a CMYK JPEG', async () => {
+    const { bytes, refs } = await brochure();
+    const all = await images({ source: { base64: b64(bytes) } });
+    const predicted = all.images.find((i) => i.width === 4)!.id;
+    const res = await images({ source: { base64: b64(bytes) }, ids: [predicted, refs.cmyk], format: "original", store: false });
+    expect(res.files![0]).toMatchObject({ mimeType: "image/png", converted: true });
+    const png = fromB64((res.files![0] as { base64: string }).base64);
+    expect([...png.subarray(1, 4)].map((c) => String.fromCharCode(c)).join("")).toBe("PNG");
+    expect(res.files![1]).toMatchObject({ id: refs.cmyk, error: expect.stringContaining("CMYK") });
+  });
+
+  it("stores files in R2 with signed links by default", async () => {
+    const { bytes, refs } = await brochure();
+    const res = await images({ source: { base64: b64(bytes) }, ids: [refs.photo], prefix: "test-images/" });
+    const file = res.files![0] as { key: string; url: string };
+    expect(file.key).toBe(`test-images/page-1-image-${refs.photo}.jpg`);
+    expect(await (await bucket.get(file.key))!.arrayBuffer()).toEqual(fixture("TEST_PHOTO").buffer);
+    expect(file.url).toContain("sig=");
+  });
+
+  it("undoes PNG predictors and expands palettes when decoding", async () => {
+    const { bytes } = await brochure();
+    const doc = await PDFDocument.load(bytes);
+    const found = inventory(doc, [1]);
+    const predicted = toPixels(found.images.find((i) => i.width === 4)!);
+    expect(predicted.channels).toBe(3);
+    expect([...predicted.pixels]).toEqual([10, 20, 30, 10, 20, 30, 10, 20, 30, 10, 20, 30, 15, 25, 35, 15, 25, 35, 15, 25, 35, 15, 25, 35]);
+    const indexed = toPixels(found.images.find((i) => i.width === 8)!);
+    expect([...indexed.pixels.subarray(0, 6)]).toEqual([255, 0, 0, 0, 255, 0]);
+  });
+
+  it("opens a PDF locked only against editing without a password", async () => {
+    const { bytes, refs } = await brochure();
+    const locked = await json(post("/pdf/edit", { source: { base64: b64(bytes) }, operations: [{ op: "encrypt", ownerPassword: "owner-secret", algorithm: "AES-128" }] }));
+    const res = await images({ source: locked.key, ids: [refs.photo], store: false });
+    expect(res.images.length).toBeGreaterThan(0);
+    expect(isJpeg(fromB64((res.files![0] as { base64: string }).base64))).toBe(true);
+  });
+
+  it("asks for the password when one is needed to open the file", async () => {
+    const { bytes } = await brochure();
+    const locked = await json(post("/pdf/edit", { source: { base64: b64(bytes) }, operations: [{ op: "encrypt", ownerPassword: "owner-secret", userPassword: "user-secret" }] }));
+    const res = await post("/pdf/images", { source: locked.key });
+    expect(res.status).toBe(422);
+    expect((await res.json<{ error: string }>()).error).toContain("password");
+    const ok = await images({ source: { key: locked.key, password: "user-secret" } });
+    expect(ok.images.length).toBeGreaterThan(0);
+  });
+
+  it("finds nothing in a PDF without pictures", async () => {
+    const doc = await PDFDocument.create();
+    doc.addPage().drawText("Only words");
+    const res = await images({ source: { base64: b64(await doc.save()) }, ids: [1] });
+    expect(res.images).toEqual([]);
+    expect(res.files![0]).toMatchObject({ id: 1, error: expect.any(String) });
+  });
+
+  it("takes a raw PDF body", async () => {
+    const { bytes } = await brochure();
+    const res = await call(`/pdf/images?options=${encodeURIComponent(JSON.stringify({ minSide: 100 }))}`, { method: "POST", headers: { "content-type": "application/pdf" }, body: bytes });
+    expect(res.status).toBe(200);
+    expect((await res.json<ImagesResponse>()).images).toHaveLength(3);
+  });
+});

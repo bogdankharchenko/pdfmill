@@ -206,6 +206,61 @@ export const ExtractResponse = z
   })
   .meta({ id: "ExtractResponse" });
 
+const ImagePreview = z
+  .object({
+    mimeType: z.literal("image/jpeg"),
+    width: z.number().int(),
+    height: z.number().int(),
+    base64: z.string(),
+  })
+  .meta({ id: "ImagePreview" });
+
+const PdfImageInfo = z
+  .object({
+    id: z.number().int().describe("The picture's PDF object number: the same for the same file every time. Pass it in ids to get the picture."),
+    page: z.number().int().describe("First page it is drawn on."),
+    pages: z.array(z.number().int()).describe("Every page read that draws it."),
+    width: z.number().int().describe("Pixels."),
+    height: z.number().int().describe("Pixels."),
+    colorSpace: z.string().describe('e.g. "DeviceRGB", "DeviceCMYK", "ICCBased", "Indexed".'),
+    components: z.number().int().nullable(),
+    bitsPerComponent: z.number().int(),
+    filter: z.string().nullable().describe('How it is stored, e.g. "DCTDecode" (JPEG) or "FlateDecode".'),
+    alpha: z.boolean().describe("Whether it has a transparency mask. Files leave the mask out."),
+    available: z.boolean().describe("Whether ids can return it in the requested format."),
+    preview: ImagePreview.optional(),
+  })
+  .meta({ id: "PdfImageInfo" });
+
+const ImageFile = withFile({
+  id: z.number().int(),
+  mimeType: z.enum(["image/jpeg", "image/png"]),
+  width: z.number().int(),
+  height: z.number().int(),
+  size: z.number().int().describe("Bytes."),
+  converted: z.boolean().describe("Whether it was re-encoded, rather than taken out as stored."),
+});
+const ImageFileError = z.object({ id: z.number().int(), error: z.string() });
+
+export const ImagesResponse = z
+  .object({
+    pageCount: z.number().int(),
+    pagesRead: z.array(z.number().int()).describe("The pages looked at, 1-based."),
+    images: z.array(PdfImageInfo),
+    skipped: z
+      .object({
+        small: z.number().int().describe("Left out by minSide."),
+        overLimit: z.number().int().describe("Left out by limit, or past the 1000 pictures read from one file."),
+      })
+      .meta({ id: "ImagesSkipped" }),
+    previewsAvailable: z.boolean().describe("Whether this deployment can make previews and convert to JPEG (the IMAGES binding)."),
+    files: z
+      .array(z.union([ImageFile, ImageFileError]))
+      .optional()
+      .describe("With ids: each picture asked for, in the order asked, or why it could not be returned."),
+  })
+  .meta({ id: "ImagesResponse" });
+
 const Script = z.object({ event: z.string(), script: z.string() });
 export const ScriptsResponse = z
   .object({
@@ -260,3 +315,4 @@ export type MeasureResponse = z.infer<typeof MeasureResponse>;
 export type SplitResponse = z.infer<typeof SplitResponse>;
 export type PdfResult = z.infer<typeof PdfResult>;
 export type FieldSettings = z.infer<typeof FieldSettings>;
+export type ImagesResponse = z.infer<typeof ImagesResponse>;

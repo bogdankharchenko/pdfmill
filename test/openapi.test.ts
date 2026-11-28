@@ -6,6 +6,7 @@ import { openApiDocument } from "../src/openapi";
 import {
   ErrorResponse,
   ExtractResponse,
+  ImagesResponse,
   InfoResponse,
   LockedInfoResponse,
   MeasureResponse,
@@ -109,6 +110,9 @@ describe("responses match their schemas", () => {
     expectDocumented(ExtractResponse, await json(post("/pdf/extract", { source: src.key, include })));
     expectDocumented(ExtractResponse, await json(post("/pdf/extract", { source: src.key, include, store: false })));
     expectDocumented(ExtractResponse, await json(post("/pdf/extract", { source: src.key, include: ["text"] })));
+    const listed = await json(post("/pdf/images", { source: src.key, preview: 64 }));
+    expectDocumented(ImagesResponse, listed);
+    expectDocumented(ImagesResponse, await json(post("/pdf/images", { source: src.key, ids: [listed.images[0].id, 99999], store: false })));
   });
 
   it("scripts, measure, split and PDF results", async () => {

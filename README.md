@@ -35,6 +35,7 @@ A Cloudflare Worker that edits PDFs with [`@cantoo/pdf-lib`](https://www.npmjs.c
 | **Open** password-protected PDFs, or **remove the password** | `"password"` on the source; the result is saved unlocked |
 | **Attach**, **extract** or **remove** files inside the PDF (CSV, XML, …) | `attachFile`, `POST /pdf/extract`, `detachFile` |
 | **Extract images** and **vector graphics** (as SVG) from pages | `POST /pdf/extract` |
+| **List the pictures** in a PDF with previews, then pull the ones you want as JPEG | `POST /pdf/images` |
 | Show or hide **layers** (optional content) | `setLayerVisibility` |
 | Control how viewers **open** the PDF (layout, full screen, title bar, print dialog defaults) | `setViewerPreferences` |
 | Make **PDF/A** archive files (1B–3U) | `convertToPDFA` |
@@ -90,6 +91,8 @@ npx wrangler deploy
 npx wrangler r2 bucket lifecycle add pdfmill expire-outputs outputs/ --expire-days 7
 npx wrangler r2 bucket lifecycle add pdfmill expire-extracted extracted/ --expire-days 7
 ```
+
+`wrangler.jsonc` binds Cloudflare Images as `IMAGES`. `/pdf/images` uses it for previews and to turn pictures into JPEG; it is billed as image transformations (5,000 unique a month free, then $0.50 per 1,000). Remove the binding and the endpoint still lists pictures and returns stored JPEGs as they are, but gives no previews, and other pictures come back as PNG only with `"format": "original"`.
 
 The two expiry rules cover where the API saves results by default: `outputs/` (`create`, `edit`, `merge`, `split`) and `extracted/` (`/pdf/extract`). Seven days matches the longest download link (`linkTtl` max), so a link and its file go away together. Files saved under a key or prefix you choose (e.g. `output.key: "invoices/42.pdf"`) and files you put in R2 yourself (templates, fonts) are kept. Check the rules with `npx wrangler r2 bucket lifecycle list pdfmill`; R2 deletes expired files within about a day of their expiry.
 
@@ -199,6 +202,7 @@ Download a stored result with `GET /files/<key>` (with the key) or its signed `u
 | `POST /pdf/info` | `{ source }` | Everything about a PDF except its content |
 | `POST /pdf/text` | `{ source, pages?, items? }` | Text per page |
 | `POST /pdf/extract` | `{ source, pages?, include?, store? (true), prefix?, linkTtl? }` | Images, vector graphics, text, attachments |
+| `POST /pdf/images` | `{ source, pages?, maxPages? (50), minSide? (0), limit? (100), preview?, previewLimit? (20), ids?, format? ("jpeg"), quality? (90), store? (true), prefix?, linkTtl? }` | List pictures with previews; return chosen ones |
 | `POST /pdf/scripts` | `{ source }` | Document, form field, page and XFA JavaScript |
 | `POST /pdf/create` | `{ size? ("A4"), pageCount? (1, max 1000), operations?, output? }` | New PDF |
 | `POST /pdf/edit` | `{ source, operations, incremental? (false), output? }` | Run operations on a PDF |
@@ -266,6 +270,22 @@ A locked PDF sent without its password returns only `{ "pageCount", "encrypted":
 ```
 
 `include` picks any of `images`, `graphics`, `text`, `attachments` (default: images and attachments). Files go to R2 under `prefix` (default `extracted/<uuid>/`), or come back as `base64` with `"store": false`. Images come out as PNG or JPEG; vector graphics are approximated as SVG.
+
+### `/pdf/images` reply
+
+```json
+{ "pageCount": 12, "pagesRead": [1, 2, 3],
+  "images": [{ "id": 41, "page": 1, "pages": [1, 3], "width": 2400, "height": 1600, "colorSpace": "DeviceRGB", "components": 3,
+               "bitsPerComponent": 8, "filter": "DCTDecode", "alpha": false, "available": true,
+               "preview": { "mimeType": "image/jpeg", "width": 256, "height": 171, "base64": "…" } }],
+  "skipped": { "small": 4, "overLimit": 0 },
+  "previewsAvailable": true,
+  "files": [{ "id": 41, "mimeType": "image/jpeg", "width": 2400, "height": 1600, "size": 812345, "converted": false,
+              "key": "extracted/<uuid>/page-1-image-41.jpg", "url": "…", "expiresAt": "…" },
+            { "id": 7, "error": "No picture 7 on the pages read" }] }
+```
+
+Each picture is listed once, on the first page that draws it (`pages` lists them all), including pictures inside embedded pages. `id` is the picture's object number in the PDF and stays the same between calls, so list first, then pass the `ids` you want. `minSide` leaves out logos and icons (pictures whose shorter side is below it); `skipped` counts what was left out. `preview` sets the long side of a JPEG preview for the first `previewLimit` pictures. Stored JPEGs come back byte for byte; other pictures are converted (`converted: true`), or with `"format": "original"` come back as PNG. `available: false` means the picture can't be returned (an unusual encoding, or over 8 megapixels to decode). Inline images and masks are not listed. Owner-locked PDFs open without a password.
 
 ### `/pdf/scripts` reply
 

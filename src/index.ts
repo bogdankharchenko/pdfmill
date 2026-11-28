@@ -9,11 +9,12 @@ import { documentInfo, documentScripts, extractText, joinText, lockedInfo } from
 import { openApiDocument } from "./openapi";
 import { Editor, Operation, addSource, checkText, embedFontSpec } from "./operations";
 import { resolvePages } from "./pages";
-import type { ExtractResponse, MeasureResponse, PdfResult, SplitResponse } from "./replies";
-import { CreateRequest, EditRequest, ExtractRequest, InfoRequest, MeasureRequest, MergeRequest, ScriptsRequest, SplitRequest, TextRequest } from "./requests";
+import type { ExtractResponse, ImagesResponse, MeasureResponse, PdfResult, SplitResponse } from "./replies";
+import { CreateRequest, EditRequest, ExtractRequest, ImagesRequest, InfoRequest, MeasureRequest, MergeRequest, ScriptsRequest, SplitRequest, TextRequest } from "./requests";
 import { type Output, type PutTarget, R2Key, pageSize } from "./schemas";
 import { signedUrl, timingSafeEqual, verifySignature } from "./signing";
 import { imageKind } from "./images";
+import { MAX_DECODE_PIXELS, type PdfImageEntry, imageFile, inventory } from "./pdfImages";
 import { type Ctx, type Upload, assignRefs, findUpload, loadPdf, looksLikePdf, openPdf, readAhead, readSource } from "./sources";
 
 type App = { Bindings: Env };
@@ -236,6 +237,7 @@ app.get("/", (c) =>
       "POST /pdf/info": "Pages, boxes, metadata, form fields, layers, viewer preferences, attachments: { source }",
       "POST /pdf/text": "Extract text: { source, pages?, items? }",
       "POST /pdf/extract": "Extract images, vector graphics, text and attachments: { source, pages?, include?, store?, prefix? }",
+      "POST /pdf/images": "List embedded pictures, with previews, and get chosen ones as JPEG: { source, pages?, minSide?, preview?, ids? }",
       "POST /pdf/scripts": "Document, XFA, field and page JavaScript: { source }",
       "POST /pdf/create": "New PDF: { size?, pageCount?, operations?, output? }",
       "POST /pdf/edit": "Run operations on a PDF: { source, operations, incremental?, output? }",
@@ -345,6 +347,122 @@ app.post("/pdf/extract", async (c) => {
       attachments.push({ name: a.name, mimeType: a.mimeType ?? null, description: a.description ?? null, size: a.data.byteLength, ...(await file(`attachments/${safe}`, a.data, a.mimeType ?? "application/octet-stream")) });
     }
     result.attachments = attachments;
+  }
+  return c.json(result);
+});
+
+/** Bytes the Images binding takes as input. */
+const MAX_IMAGES_INPUT = 20 * 1024 * 1024;
+
+app.post("/pdf/images", async (c) => {
+  const { body, uploads } = await readRequest(c);
+  const req = ImagesRequest.parse(body);
+  const bytes = await readSource(ctxOf(c, uploads), req.source);
+  let doc: PDFDocument;
+  try {
+    doc = await openPdf(bytes, req.source.password);
+  } catch (e) {
+    // Many brochures are locked only against editing: they open with an empty password.
+    if (req.source.password !== undefined || !(e instanceof HttpError) || e.status !== 422 || !/encrypted/i.test(e.message)) throw e;
+    try {
+      doc = await openPdf(bytes, "");
+    } catch {
+      throw new HttpError(422, 'PDF is password protected; pass "password" with the source');
+    }
+  }
+  const pageIndices = resolvePages(req.pages, doc.getPageCount()).slice(0, req.maxPages);
+  const found = inventory(doc, [...new Set(pageIndices)]);
+  const images = c.env.IMAGES;
+  const canConvert = images !== undefined;
+  const available = (e: PdfImageEntry) =>
+    e.form === "jpeg" ||
+    (e.form === "pixels" && e.width * e.height <= MAX_DECODE_PIXELS && (req.format === "original" || canConvert)) ||
+    (e.form === "cmyk-jpeg" && canConvert && req.format === "jpeg");
+
+  const asJpeg = async (input: Uint8Array, size?: { width: number; height: number }, quality = req.quality) => {
+    if (!images) throw new HttpError(422, "This deployment has no IMAGES binding, so it can't convert pictures to JPEG");
+    if (input.length > MAX_IMAGES_INPUT) throw new HttpError(422, "Too large to convert (over 20 MB as an image file)");
+    let t = images.input(new Blob([input]).stream());
+    if (size) t = t.transform(size);
+    const out = await t.output({ format: "image/jpeg", quality });
+    return new Uint8Array(await new Response(out.image()).arrayBuffer());
+  };
+
+  const small = found.images.filter((e) => Math.min(e.width, e.height) < req.minSide).length;
+  const shown = found.images.filter((e) => Math.min(e.width, e.height) >= req.minSide);
+  const listed = shown.slice(0, req.limit);
+  const result: ImagesResponse = {
+    pageCount: found.pageCount,
+    pagesRead: found.pagesRead,
+    images: [],
+    skipped: { small, overLimit: shown.length - listed.length + found.overflow },
+    previewsAvailable: canConvert,
+  };
+  let previews = 0;
+  for (const e of listed) {
+    const info: ImagesResponse["images"][number] = {
+      id: e.id,
+      page: e.page,
+      pages: e.pages,
+      width: e.width,
+      height: e.height,
+      colorSpace: e.colorSpace,
+      components: e.components,
+      bitsPerComponent: e.bitsPerComponent,
+      filter: e.filter,
+      alpha: e.alpha,
+      available: available(e),
+    };
+    if (req.preview && canConvert && previews < req.previewLimit && e.form !== "unsupported") {
+      previews++;
+      const scale = Math.min(1, req.preview / Math.max(e.width, e.height));
+      const size = { width: Math.max(1, Math.round(e.width * scale)), height: Math.max(1, Math.round(e.height * scale)) };
+      try {
+        const preview = await asJpeg((await imageFile(e)).bytes, size, 70);
+        info.preview = { mimeType: "image/jpeg", ...size, base64: bytesToBase64(preview) };
+      } catch (err) {
+        // A picture that can't be previewed is still listed; asking for it by id says why.
+        console.warn(`preview of image ${e.id}: ${(err as Error).message}`);
+      }
+    }
+    result.images.push(info);
+  }
+
+  if (req.ids?.length) {
+    const prefix = req.prefix ?? `extracted/${crypto.randomUUID()}/`;
+    const origin = new URL(c.req.url).origin;
+    const byId = new Map(found.images.map((e) => [e.id, e]));
+    result.files = [];
+    for (const id of req.ids) {
+      const e = byId.get(id);
+      if (!e) {
+        result.files.push({ id, error: `No picture ${id} on the pages read` });
+        continue;
+      }
+      try {
+        let { bytes: data, mimeType } = await imageFile(e);
+        let converted = e.form === "pixels";
+        if (req.format === "jpeg" && (mimeType !== "image/jpeg" || e.form === "cmyk-jpeg")) {
+          data = await asJpeg(data);
+          mimeType = "image/jpeg";
+          converted = true;
+        } else if (e.form === "cmyk-jpeg") {
+          throw new HttpError(422, 'A CMYK JPEG; ask for format "jpeg" to convert it');
+        }
+        const name = `page-${e.page}-image-${e.id}.${mimeType === "image/png" ? "png" : "jpg"}`;
+        const file = req.store
+          ? await (async () => {
+              const key = R2Key.parse(prefix + name);
+              await c.env.PDF_BUCKET.put(key, data, { httpMetadata: { contentType: mimeType } });
+              return { key, ...(await signedUrl(c.env, origin, key, req.linkTtl)) };
+            })()
+          : { base64: bytesToBase64(data) };
+        result.files.push({ id, mimeType, width: e.width, height: e.height, size: data.length, converted, ...file });
+      } catch (err) {
+        if (!(err instanceof HttpError)) console.error(err);
+        result.files.push({ id, error: (err as Error).message });
+      }
+    }
   }
   return c.json(result);
 });

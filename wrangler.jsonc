@@ -7,6 +7,9 @@
   "observability": { "enabled": true },
   // Paid plan: allow up to 5 minutes of CPU per request for large PDFs.
   "limits": { "cpu_ms": 300000 },
+  // Cloudflare Images: previews and JPEG conversion in POST /pdf/images.
+  // Billed as image transformations (5,000 unique a month free).
+  "images": { "binding": "IMAGES" },
   "r2_buckets": [
     { "binding": "PDF_BUCKET", "bucket_name": "pdfmill" }
   ],

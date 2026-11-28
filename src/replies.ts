@@ -232,15 +232,22 @@ const PdfImageInfo = z
   })
   .meta({ id: "PdfImageInfo" });
 
-const ImageFile = withFile({
+const imageFileShape = {
   id: z.number().int(),
   mimeType: z.enum(["image/jpeg", "image/png"]),
   width: z.number().int(),
   height: z.number().int(),
   size: z.number().int().describe("Bytes."),
   converted: z.boolean().describe("Whether it was re-encoded, rather than taken out as stored."),
-});
-const ImageFileError = z.object({ id: z.number().int(), error: z.string() });
+};
+// One named union, so clients get one type: a stored file, an inline file, or why the picture could not be returned.
+const ImageFile = z
+  .union([
+    z.object({ ...imageFileShape, ...storedFile }),
+    z.object({ ...imageFileShape, ...inlineFile }),
+    z.object({ id: z.number().int(), error: z.string().describe("Why this picture could not be returned.") }),
+  ])
+  .meta({ id: "ImageFile", description: "A picture asked for in ids, or (with error) why it could not be returned." });
 
 export const ImagesResponse = z
   .object({
@@ -255,7 +262,7 @@ export const ImagesResponse = z
       .meta({ id: "ImagesSkipped" }),
     previewsAvailable: z.boolean().describe("Whether this deployment can make previews and convert to JPEG (the IMAGES binding)."),
     files: z
-      .array(z.union([ImageFile, ImageFileError]))
+      .array(ImageFile)
       .optional()
       .describe("With ids: each picture asked for, in the order asked, or why it could not be returned."),
   })

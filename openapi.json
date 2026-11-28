@@ -6595,6 +6595,139 @@
           "available"
         ]
       },
+      "ImageFile": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "mimeType": {
+                "type": "string",
+                "enum": [
+                  "image/jpeg",
+                  "image/png"
+                ]
+              },
+              "width": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "height": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "size": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991,
+                "description": "Bytes."
+              },
+              "converted": {
+                "type": "boolean",
+                "description": "Whether it was re-encoded, rather than taken out as stored."
+              },
+              "key": {
+                "type": "string",
+                "description": "R2 key of the saved file."
+              },
+              "url": {
+                "type": "string",
+                "description": "Signed download link; works without the API key until expiresAt."
+              },
+              "expiresAt": {
+                "type": "string",
+                "description": "When the link stops working (ISO 8601)."
+              }
+            },
+            "required": [
+              "id",
+              "mimeType",
+              "width",
+              "height",
+              "size",
+              "converted",
+              "key",
+              "url",
+              "expiresAt"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "mimeType": {
+                "type": "string",
+                "enum": [
+                  "image/jpeg",
+                  "image/png"
+                ]
+              },
+              "width": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "height": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "size": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991,
+                "description": "Bytes."
+              },
+              "converted": {
+                "type": "boolean",
+                "description": "Whether it was re-encoded, rather than taken out as stored."
+              },
+              "base64": {
+                "type": "string",
+                "description": "The file's bytes, base64-encoded."
+              }
+            },
+            "required": [
+              "id",
+              "mimeType",
+              "width",
+              "height",
+              "size",
+              "converted",
+              "base64"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "error": {
+                "type": "string",
+                "description": "Why this picture could not be returned."
+              }
+            },
+            "required": [
+              "id",
+              "error"
+            ]
+          }
+        ],
+        "description": "A picture asked for in ids, or (with error) why it could not be returned."
+      },
       "ImagesSkipped": {
         "type": "object",
         "properties": {
@@ -6650,139 +6783,7 @@
             "description": "With ids: each picture asked for, in the order asked, or why it could not be returned.",
             "type": "array",
             "items": {
-              "anyOf": [
-                {
-                  "anyOf": [
-                    {
-                      "type": "object",
-                      "properties": {
-                        "id": {
-                          "type": "integer",
-                          "minimum": -9007199254740991,
-                          "maximum": 9007199254740991
-                        },
-                        "mimeType": {
-                          "type": "string",
-                          "enum": [
-                            "image/jpeg",
-                            "image/png"
-                          ]
-                        },
-                        "width": {
-                          "type": "integer",
-                          "minimum": -9007199254740991,
-                          "maximum": 9007199254740991
-                        },
-                        "height": {
-                          "type": "integer",
-                          "minimum": -9007199254740991,
-                          "maximum": 9007199254740991
-                        },
-                        "size": {
-                          "type": "integer",
-                          "minimum": -9007199254740991,
-                          "maximum": 9007199254740991,
-                          "description": "Bytes."
-                        },
-                        "converted": {
-                          "type": "boolean",
-                          "description": "Whether it was re-encoded, rather than taken out as stored."
-                        },
-                        "key": {
-                          "type": "string",
-                          "description": "R2 key of the saved file."
-                        },
-                        "url": {
-                          "type": "string",
-                          "description": "Signed download link; works without the API key until expiresAt."
-                        },
-                        "expiresAt": {
-                          "type": "string",
-                          "description": "When the link stops working (ISO 8601)."
-                        }
-                      },
-                      "required": [
-                        "id",
-                        "mimeType",
-                        "width",
-                        "height",
-                        "size",
-                        "converted",
-                        "key",
-                        "url",
-                        "expiresAt"
-                      ]
-                    },
-                    {
-                      "type": "object",
-                      "properties": {
-                        "id": {
-                          "type": "integer",
-                          "minimum": -9007199254740991,
-                          "maximum": 9007199254740991
-                        },
-                        "mimeType": {
-                          "type": "string",
-                          "enum": [
-                            "image/jpeg",
-                            "image/png"
-                          ]
-                        },
-                        "width": {
-                          "type": "integer",
-                          "minimum": -9007199254740991,
-                          "maximum": 9007199254740991
-                        },
-                        "height": {
-                          "type": "integer",
-                          "minimum": -9007199254740991,
-                          "maximum": 9007199254740991
-                        },
-                        "size": {
-                          "type": "integer",
-                          "minimum": -9007199254740991,
-                          "maximum": 9007199254740991,
-                          "description": "Bytes."
-                        },
-                        "converted": {
-                          "type": "boolean",
-                          "description": "Whether it was re-encoded, rather than taken out as stored."
-                        },
-                        "base64": {
-                          "type": "string",
-                          "description": "The file's bytes, base64-encoded."
-                        }
-                      },
-                      "required": [
-                        "id",
-                        "mimeType",
-                        "width",
-                        "height",
-                        "size",
-                        "converted",
-                        "base64"
-                      ]
-                    }
-                  ]
-                },
-                {
-                  "type": "object",
-                  "properties": {
-                    "id": {
-                      "type": "integer",
-                      "minimum": -9007199254740991,
-                      "maximum": 9007199254740991
-                    },
-                    "error": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "id",
-                    "error"
-                  ]
-                }
-              ]
+              "$ref": "#/components/schemas/ImageFile"
             }
           }
         },

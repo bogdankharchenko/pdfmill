@@ -5,4 +5,6 @@ export interface Env {
   SIGNED_URL_TTL?: string;
   MAX_FETCH_BYTES?: string;
   FETCH_TIMEOUT_MS?: string;
+  /** Optional Cloudflare Images binding: previews and JPEG conversion in /pdf/images. */
+  IMAGES?: ImagesBinding;
 }

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "pdfmill",
-    "version": "0.4.0",
+    "version": "0.5.0",
     "description": "Edit, merge, split, fill, stamp and inspect PDFs. Results are stored in R2 and returned as signed links.\n\n**Workflow that works well:**\n1. **Inspect first.** `POST /pdf/info` returns pages, sizes, form fields (names, types, choices), layers and attachments.\n2. **Act.** `/pdf/edit`, `/pdf/merge` and `/pdf/create` all take an `operations` list, run in order, so one request can build, stamp and lock a document.\n3. **Verify.** Run `/pdf/info` or `/pdf/text` on the result's `key`.\n\n**Sending files.** Any field typed Source, PdfSource or MergeSource accepts a URL string, an R2 key string, or an object: `{ \"url\" }` (optionally with `headers`), `{ \"key\" }`, `{ \"base64\" }`, or `{ \"upload\" }` naming a multipart file. Send files as multipart/form-data with the JSON body in an `options` field, or POST a PDF as the raw body with the JSON body URL-encoded in `?options=`.\n\n**Getting results.** By default a PDF result is saved to R2 and returned as a PdfResult with a signed `url` that works without the API key until `expiresAt`. Send `Accept: application/pdf` to get the bytes instead (with `X-File-Key`, `X-File-Url` and `X-Page-Count` headers); without it, or with `*/*`, the response is JSON. The API's own result links can be passed back in as sources. To keep the PDF out of R2 and out of the response, set `output.put` to a URL of yours, such as an S3 presigned upload URL: the Worker uploads the PDF there and replies with an UploadedPdf.\n\n**Things that trip people up:**\n- Coordinates are PDF points (72 per inch) from the **bottom-left** corner. Add `\"origin\": \"top-left\"` to measure y down from the top.\n- Pages are **1-based**; negative numbers count from the end.\n- Built-in fonts cover Latin text only. Pass a font file for other scripts; text a font cannot draw is rejected (400), never replaced with \"?\".\n- Some sites block requests from Cloudflare Workers (403 from the source URL). Send those files as uploads or base64.\n- Opening a PDF with `password` saves the result **without** a password; add an `encrypt` operation to lock it again.\n- Run `setMetadata` before `convertToPDFA`.\n- Errors are JSON (ErrorResponse) and name the failing input, e.g. `operations[2] (removePages): Page 9 is out of range`.",
     "contact": {
       "name": "pdfmill on GitHub",
@@ -709,6 +709,157 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ExtractResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request: bad JSON or fields (see details), a page out of range, an unknown form field, a font missing characters.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong API key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No file at an R2 key used as a source.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "A URL source is larger than the MAX_FETCH_BYTES setting.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not a PDF, a damaged PDF, a wrong or missing password, or an operation the PDF cannot support.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "API_KEY is not set, or an unexpected error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "A URL source or output.put returned an error or could not be reached.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "A URL source or output.put timed out.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/pdf/images": {
+      "post": {
+        "operationId": "images",
+        "tags": [
+          "Inspect"
+        ],
+        "summary": "Pictures in a PDF, with previews, as JPEG files",
+        "description": "Lists the pictures embedded in a PDF (photos, logos, scans), each once, by a stable id, without decoding them. \"minSide\" leaves out logos and icons; \"preview\" adds a small JPEG of each. Pass chosen \"ids\" to get them in full: a stored JPEG comes out byte for byte, anything else is decoded and, with \"format\": \"jpeg\", converted to JPEG. Previews and conversion need the IMAGES binding. Pictures with more than 8 million pixels that need decoding are refused per id.",
+        "parameters": [
+          {
+            "name": "options",
+            "in": "query",
+            "required": false,
+            "description": "With a raw PDF body: the rest of the request as JSON, URL-encoded.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImagesRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "options": {
+                    "type": "string",
+                    "description": "The ImagesRequest as JSON. Files in this request are used with { \"upload\": \"<field or file name>\" }."
+                  }
+                },
+                "additionalProperties": {
+                  "type": "string",
+                  "format": "binary",
+                  "description": "A file. Field names may repeat; repeated ones are addressed as name[0], name[1], …"
+                }
+              },
+              "encoding": {
+                "options": {
+                  "contentType": "application/json"
+                }
+              }
+            },
+            "application/pdf": {
+              "schema": {
+                "type": "string",
+                "format": "binary",
+                "description": "The PDF itself, used as the source. Put the rest of the request in ?options=."
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImagesResponse"
                 }
               }
             }
@@ -5033,6 +5184,98 @@
           "source"
         ]
       },
+      "ImagesRequest": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/PdfSource"
+          },
+          "pages": {
+            "description": "Pages to look at. Default: every page, up to maxPages.",
+            "$ref": "#/components/schemas/PageSpec"
+          },
+          "maxPages": {
+            "default": 50,
+            "description": "Read at most this many of the chosen pages; the reply's pagesRead says which.",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000
+          },
+          "minSide": {
+            "default": 0,
+            "description": "Leave out pictures whose shorter side is under this many pixels (logos, icons, headshots). They are counted in skipped.small, and can still be fetched by id.",
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "limit": {
+            "default": 100,
+            "description": "List at most this many pictures; the rest are counted in skipped.overLimit.",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000
+          },
+          "preview": {
+            "description": "Add a small JPEG preview to each listed picture, its long side this many pixels. Needs the IMAGES binding (see the README); without it previews are left out and previewsAvailable is false.",
+            "type": "integer",
+            "minimum": 32,
+            "maximum": 1024
+          },
+          "previewLimit": {
+            "default": 20,
+            "description": "Previews in one reply, for the first pictures listed. A picture that can't be previewed is skipped, and pictures stored as raw pixels get previews only up to a fixed decoding budget.",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "ids": {
+            "description": "Picture ids (from an earlier reply) to return in full, as files.",
+            "maxItems": 20,
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "format": {
+            "default": "jpeg",
+            "description": "\"jpeg\": every file a JPEG; a picture not stored as a plain JPEG is converted, which needs the IMAGES binding. \"original\": a stored JPEG as it is, anything else as a PNG.",
+            "type": "string",
+            "enum": [
+              "jpeg",
+              "original"
+            ]
+          },
+          "quality": {
+            "default": 90,
+            "description": "JPEG quality for converted pictures.",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "store": {
+            "default": true,
+            "description": "Save the files to R2 and return signed links; false returns them as base64, up to 24 MB in one reply (a file past that gets an error asking for it alone or stored).",
+            "type": "boolean"
+          },
+          "prefix": {
+            "description": "R2 key prefix for stored files. Default: \"extracted/<uuid>/\", which the recommended expiry rule deletes after 7 days.",
+            "type": "string",
+            "maxLength": 900
+          },
+          "linkTtl": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 604800,
+            "description": "Lifetime of the signed download link, in seconds (max 604800 = 7 days). Default: the SIGNED_URL_TTL setting (3600)."
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "description": "Lists the pictures embedded in a PDF without decoding them, and returns chosen ones as image files. A picture drawn on several pages is listed once. An encrypted PDF that opens without a password (one locked only against editing) is read without one."
+      },
       "ScriptsRequest": {
         "type": "object",
         "properties": {
@@ -6232,6 +6475,338 @@
         },
         "required": [
           "pages"
+        ]
+      },
+      "ImagePreview": {
+        "type": "object",
+        "properties": {
+          "mimeType": {
+            "type": "string",
+            "const": "image/jpeg"
+          },
+          "width": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "height": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "base64": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "mimeType",
+          "width",
+          "height",
+          "base64"
+        ]
+      },
+      "PdfImageInfo": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991,
+            "description": "The picture's PDF object number: the same for the same file every time. Pass it in ids to get the picture."
+          },
+          "page": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991,
+            "description": "First page it is drawn on."
+          },
+          "pages": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "description": "Every page read that draws it."
+          },
+          "width": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991,
+            "description": "Pixels."
+          },
+          "height": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991,
+            "description": "Pixels."
+          },
+          "colorSpace": {
+            "type": "string",
+            "description": "e.g. \"DeviceRGB\", \"DeviceCMYK\", \"ICCBased\", \"Indexed\"."
+          },
+          "components": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "bitsPerComponent": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "filter": {
+            "description": "How it is stored, e.g. \"DCTDecode\" (JPEG) or \"FlateDecode\".",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "alpha": {
+            "type": "boolean",
+            "description": "Whether it has a transparency mask. Files leave the mask out."
+          },
+          "available": {
+            "type": "boolean",
+            "description": "Whether ids can return it in the requested format."
+          },
+          "preview": {
+            "$ref": "#/components/schemas/ImagePreview"
+          }
+        },
+        "required": [
+          "id",
+          "page",
+          "pages",
+          "width",
+          "height",
+          "colorSpace",
+          "components",
+          "bitsPerComponent",
+          "filter",
+          "alpha",
+          "available"
+        ]
+      },
+      "ImageFile": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "page": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991,
+                "description": "First page it is drawn on."
+              },
+              "mimeType": {
+                "type": "string",
+                "enum": [
+                  "image/jpeg",
+                  "image/png"
+                ]
+              },
+              "width": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "height": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "size": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991,
+                "description": "Bytes."
+              },
+              "converted": {
+                "type": "boolean",
+                "description": "Whether it was re-encoded, rather than taken out as stored."
+              },
+              "key": {
+                "type": "string",
+                "description": "R2 key of the saved file."
+              },
+              "url": {
+                "type": "string",
+                "description": "Signed download link; works without the API key until expiresAt."
+              },
+              "expiresAt": {
+                "type": "string",
+                "description": "When the link stops working (ISO 8601)."
+              }
+            },
+            "required": [
+              "id",
+              "page",
+              "mimeType",
+              "width",
+              "height",
+              "size",
+              "converted",
+              "key",
+              "url",
+              "expiresAt"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "page": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991,
+                "description": "First page it is drawn on."
+              },
+              "mimeType": {
+                "type": "string",
+                "enum": [
+                  "image/jpeg",
+                  "image/png"
+                ]
+              },
+              "width": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "height": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "size": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991,
+                "description": "Bytes."
+              },
+              "converted": {
+                "type": "boolean",
+                "description": "Whether it was re-encoded, rather than taken out as stored."
+              },
+              "base64": {
+                "type": "string",
+                "description": "The file's bytes, base64-encoded."
+              }
+            },
+            "required": [
+              "id",
+              "page",
+              "mimeType",
+              "width",
+              "height",
+              "size",
+              "converted",
+              "base64"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "error": {
+                "type": "string",
+                "description": "Why this picture could not be returned."
+              }
+            },
+            "required": [
+              "id",
+              "error"
+            ]
+          }
+        ],
+        "description": "A picture asked for in ids, or (with error) why it could not be returned."
+      },
+      "ImagesSkipped": {
+        "type": "object",
+        "properties": {
+          "small": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991,
+            "description": "Left out by minSide."
+          },
+          "overLimit": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991,
+            "description": "Left out by limit, or past the 1000 pictures read from one file."
+          }
+        },
+        "required": [
+          "small",
+          "overLimit"
+        ]
+      },
+      "ImagesResponse": {
+        "type": "object",
+        "properties": {
+          "pageCount": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "pagesRead": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "description": "The pages looked at, 1-based."
+          },
+          "images": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PdfImageInfo"
+            }
+          },
+          "skipped": {
+            "$ref": "#/components/schemas/ImagesSkipped"
+          },
+          "previewsAvailable": {
+            "type": "boolean",
+            "description": "Whether this deployment can make previews and convert to JPEG (the IMAGES binding)."
+          },
+          "files": {
+            "description": "With ids: each picture asked for, in the order asked, or why it could not be returned.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ImageFile"
+            }
+          }
+        },
+        "required": [
+          "pageCount",
+          "pagesRead",
+          "images",
+          "skipped",
+          "previewsAvailable"
         ]
       },
       "DocumentScript": {

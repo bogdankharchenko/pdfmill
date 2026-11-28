@@ -274,6 +274,16 @@ export function openApiDocument() {
         reply: ok("ExtractResponse"),
         rawPdf: true,
       }),
+      "/pdf/images": post({
+        operationId: "images",
+        tag: "Inspect",
+        summary: "Pictures in a PDF, with previews, as JPEG files",
+        description:
+          'Lists the pictures embedded in a PDF (photos, logos, scans), each once, by a stable id, without decoding them. "minSide" leaves out logos and icons; "preview" adds a small JPEG of each. Pass chosen "ids" to get them in full: a stored JPEG comes out byte for byte, anything else is decoded and, with "format": "jpeg", converted to JPEG. Previews and conversion need the IMAGES binding. Pictures with more than 8 million pixels that need decoding are refused per id.',
+        request: "ImagesRequest",
+        reply: ok("ImagesResponse"),
+        rawPdf: true,
+      }),
       "/pdf/scripts": post({
         operationId: "scripts",
         tag: "Inspect",

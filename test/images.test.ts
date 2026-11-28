@@ -187,3 +187,81 @@ describe("/pdf/images", () => {
     expect((await res.json<ImagesResponse>()).images).toHaveLength(3);
   });
 });
+
+/** A form XObject that draws each of `draws` (name → ref) `times` times. */
+function form(doc: PDFDocument, ref: PDFRef, draws: Record<string, PDFRef>, times = 1) {
+  const ops = Object.keys(draws)
+    .map((name) => `/${name} Do\n`.repeat(times))
+    .join("");
+  const stream = doc.context.stream(ops, {
+    Type: "XObject",
+    Subtype: "Form",
+    BBox: [0, 0, 1, 1],
+    Resources: { XObject: draws },
+  });
+  doc.context.assign(ref, stream);
+}
+
+describe("/pdf/images with hostile PDFs", () => {
+  it("reads each form once per page, so forms drawing each other many times stay cheap", async () => {
+    const doc = await PDFDocument.create();
+    const photo = await doc.embedJpg(fixture("TEST_PHOTO"));
+    doc.addPage([612, 792]);
+    // Eight forms, each drawing the next ten times: 10^8 draws if followed one by one.
+    const refs = Array.from({ length: 8 }, () => doc.context.nextRef());
+    refs.forEach((ref, i) => form(doc, ref, i + 1 < refs.length ? { N: refs[i + 1] } : { P: photo.ref }, 10));
+    // And one that draws itself.
+    const loop = doc.context.nextRef();
+    form(doc, loop, { L: loop });
+    drawRef(doc, 0, refs[0], 100, 100);
+    drawRef(doc, 0, loop, 10, 10);
+    const res = await images({ source: { base64: b64(await doc.save()) } });
+    expect(res.images.map((i) => i.id)).toEqual([photo.ref.objectNumber]);
+  });
+
+  it("gives up on a page that draws too many pictures", async () => {
+    const doc = await PDFDocument.create();
+    const photo = await doc.embedJpg(fixture("TEST_PHOTO"));
+    const page = doc.addPage([612, 792]);
+    const name = page.node.newXObject("Img", photo.ref);
+    page.node.addContentStream(doc.context.register(doc.context.flateStream(`${name} Do\n`.repeat(200_001))));
+    const res = await post("/pdf/images", { source: { base64: b64(await doc.save()) } });
+    expect(res.status).toBe(422);
+    expect((await res.json<{ error: string }>()).error).toContain("too many");
+  });
+
+  it("refuses a picture whose data inflates past its size", async () => {
+    const doc = await PDFDocument.create();
+    doc.addPage([612, 792]);
+    // 100 × 100 RGB is 30,000 bytes; this inflates to 8 MB.
+    const bomb = doc.context.register(
+      doc.context.flateStream(new Uint8Array(8_000_000), { Type: "XObject", Subtype: "Image", Width: 100, Height: 100, ColorSpace: "DeviceRGB", BitsPerComponent: 8 }),
+    );
+    drawRef(doc, 0, bomb, 100, 100);
+    const res = await images({ source: { base64: b64(await doc.save()) }, ids: [bomb.objectNumber], format: "original", store: false });
+    expect(res.files![0]).toMatchObject({ id: bomb.objectNumber, error: expect.stringContaining("decodes to more than") });
+  });
+
+  it("lists a picture too large to decode as unavailable, and says so when asked for it", async () => {
+    const doc = await PDFDocument.create();
+    doc.addPage([612, 792]);
+    const huge = doc.context.register(
+      doc.context.flateStream(new Uint8Array(16), { Type: "XObject", Subtype: "Image", Width: 4000, Height: 2500, ColorSpace: "DeviceRGB", BitsPerComponent: 8 }),
+    );
+    drawRef(doc, 0, huge, 400, 250);
+    const res = await images({ source: { base64: b64(await doc.save()) }, ids: [huge.objectNumber], format: "original", store: false });
+    expect(res.images[0]).toMatchObject({ id: huge.objectNumber, width: 4000, height: 2500, available: false });
+    expect(res.files![0]).toMatchObject({ id: huge.objectNumber, error: expect.stringContaining("more than the 8000000") });
+  });
+
+  it("refuses a picture whose data is shorter than its size says", async () => {
+    const doc = await PDFDocument.create();
+    doc.addPage([612, 792]);
+    const short = doc.context.register(
+      doc.context.flateStream(new Uint8Array(10), { Type: "XObject", Subtype: "Image", Width: 100, Height: 100, ColorSpace: "DeviceGray", BitsPerComponent: 8 }),
+    );
+    drawRef(doc, 0, short, 100, 100);
+    const res = await images({ source: { base64: b64(await doc.save()) }, ids: [short.objectNumber], format: "original", store: false });
+    expect(res.files![0]).toMatchObject({ id: short.objectNumber, error: expect.stringContaining("shorter than its size says") });
+  });
+});

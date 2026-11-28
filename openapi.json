@@ -5223,7 +5223,7 @@
           },
           "previewLimit": {
             "default": 20,
-            "description": "Previews in one reply, for the first pictures listed.",
+            "description": "Previews in one reply, for the first pictures listed. A picture that can't be previewed is skipped, and pictures stored as raw pixels get previews only up to a fixed decoding budget.",
             "type": "integer",
             "minimum": 1,
             "maximum": 100
@@ -5256,7 +5256,7 @@
           },
           "store": {
             "default": true,
-            "description": "Save the files to R2 and return signed links; false returns them as base64.",
+            "description": "Save the files to R2 and return signed links; false returns them as base64, up to 24 MB in one reply (a file past that gets an error asking for it alone or stored).",
             "type": "boolean"
           },
           "prefix": {

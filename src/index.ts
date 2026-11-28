@@ -14,7 +14,7 @@ import { CreateRequest, EditRequest, ExtractRequest, ImagesRequest, InfoRequest,
 import { type Output, type PutTarget, R2Key, pageSize } from "./schemas";
 import { signedUrl, timingSafeEqual, verifySignature } from "./signing";
 import { imageKind } from "./images";
-import { MAX_DECODE_PIXELS, type PdfImageEntry, imageFile, inventory } from "./pdfImages";
+import { type PdfImageEntry, decodable, imageFile, inventory } from "./pdfImages";
 import { type Ctx, type Upload, assignRefs, findUpload, loadPdf, looksLikePdf, openPdf, readAhead, readSource } from "./sources";
 
 type App = { Bindings: Env };
@@ -353,6 +353,10 @@ app.post("/pdf/extract", async (c) => {
 
 /** Bytes the Images binding takes as input. */
 const MAX_IMAGES_INPUT = 20 * 1024 * 1024;
+/** Pixels decoded for previews in one request, so a page of huge raw pictures can't eat the CPU budget. */
+const MAX_PREVIEW_PIXELS = 24_000_000;
+/** Bytes of pictures sent back inline (base64) in one reply; past it, ask with "store". */
+const MAX_INLINE_BYTES = 24 * 1024 * 1024;
 
 app.post("/pdf/images", async (c) => {
   const { body, uploads } = await readRequest(c);
@@ -376,7 +380,7 @@ app.post("/pdf/images", async (c) => {
   const canConvert = images !== undefined;
   const available = (e: PdfImageEntry) =>
     e.form === "jpeg" ||
-    (e.form === "pixels" && e.width * e.height <= MAX_DECODE_PIXELS && (req.format === "original" || canConvert)) ||
+    (decodable(e) && (req.format === "original" || canConvert)) ||
     (e.form === "cmyk-jpeg" && canConvert && req.format === "jpeg");
 
   const asJpeg = async (input: Uint8Array, size?: { width: number; height: number }, quality = req.quality) => {
@@ -399,6 +403,8 @@ app.post("/pdf/images", async (c) => {
     previewsAvailable: canConvert,
   };
   let previews = 0;
+  let previewAttempts = 0;
+  let previewPixels = 0;
   for (const e of listed) {
     const info: ImagesResponse["images"][number] = {
       id: e.id,
@@ -413,13 +419,23 @@ app.post("/pdf/images", async (c) => {
       alpha: e.alpha,
       available: available(e),
     };
-    if (req.preview && canConvert && previews < req.previewLimit && e.form !== "unsupported") {
-      previews++;
+    const pixels = e.form === "pixels" ? e.width * e.height : 0;
+    if (
+      req.preview &&
+      canConvert &&
+      previews < req.previewLimit &&
+      previewAttempts < req.previewLimit * 2 &&
+      e.form !== "unsupported" &&
+      (e.form !== "pixels" || (decodable(e) && previewPixels + pixels <= MAX_PREVIEW_PIXELS))
+    ) {
+      previewAttempts++;
+      previewPixels += pixels;
       const scale = Math.min(1, req.preview / Math.max(e.width, e.height));
       const size = { width: Math.max(1, Math.round(e.width * scale)), height: Math.max(1, Math.round(e.height * scale)) };
       try {
         const preview = await asJpeg((await imageFile(e)).bytes, size, 70);
         info.preview = { mimeType: "image/jpeg", ...size, base64: bytesToBase64(preview) };
+        previews++;
       } catch (err) {
         // A picture that can't be previewed is still listed; asking for it by id says why.
         console.warn(`preview of image ${e.id}: ${(err as Error).message}`);
@@ -433,6 +449,7 @@ app.post("/pdf/images", async (c) => {
     const origin = new URL(c.req.url).origin;
     const byId = new Map(found.images.map((e) => [e.id, e]));
     result.files = [];
+    let inlineBytes = 0;
     for (const id of req.ids) {
       const e = byId.get(id);
       if (!e) {
@@ -448,6 +465,12 @@ app.post("/pdf/images", async (c) => {
           converted = true;
         } else if (e.form === "cmyk-jpeg") {
           throw new HttpError(422, 'A CMYK JPEG; ask for format "jpeg" to convert it');
+        }
+        if (!req.store) {
+          if (inlineBytes + data.length > MAX_INLINE_BYTES) {
+            throw new HttpError(422, `Too large to send inline with the others (over ${MAX_INLINE_BYTES} bytes in one reply); ask for it alone, or with "store"`);
+          }
+          inlineBytes += data.length;
         }
         const name = `page-${e.page}-image-${e.id}.${mimeType === "image/png" ? "png" : "jpg"}`;
         const file = req.store

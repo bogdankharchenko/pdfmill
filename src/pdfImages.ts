@@ -30,6 +30,14 @@ const MAX_FORM_DEPTH = 12;
  * and the PNG all sit in a Worker's 128 MB at once, next to the PDF itself.
  */
 export const MAX_DECODE_PIXELS = 8_000_000;
+/** The most bytes a picture's samples may decode to (16-bit or CMYK samples take more than pixels say). */
+export const MAX_DECODE_BYTES = 24 * 1024 * 1024;
+/** The most bytes one page's or form's drawing instructions may decode to; past it that stream is not read. */
+const MAX_CONTENT_BYTES = 16 * 1024 * 1024;
+/** Drawing instructions decoded in one request, over every page and form read. */
+const MAX_TOTAL_CONTENT_BYTES = 64 * 1024 * 1024;
+/** Pictures and forms drawn (`Do`) that one request follows: forms drawing forms fan out fast. */
+const MAX_DRAWS = 200_000;
 
 /** One picture, listed once on the first page that draws it. */
 export interface PdfImageEntry {
@@ -58,11 +66,42 @@ export interface Inventory {
   overflow: number;
 }
 
-/** The pictures drawn on the given pages (0-based), in page order. */
+/**
+ * The pictures drawn on the given pages (0-based), in page order.
+ *
+ * The PDF is untrusted, so the walk is bounded: each form is read once per
+ * page however often it is drawn, each content stream decodes to at most
+ * MAX_CONTENT_BYTES, and a request decodes at most MAX_TOTAL_CONTENT_BYTES
+ * of them and follows at most MAX_DRAWS `Do`s (past those it answers 422).
+ */
 export function inventory(doc: PDFDocument, pageIndices: number[]): Inventory {
   const pages = doc.getPages();
   const byId = new Map<number, PdfImageEntry>();
   let overflow = 0;
+  let contentBytes = 0;
+  let draws = 0;
+  const resourceIds = new Map<PDFDict, number>();
+  const resourceId = (dict: PDFDict | undefined): number => {
+    if (!dict) return 0;
+    let id = resourceIds.get(dict);
+    if (id === undefined) {
+      id = resourceIds.size + 1;
+      resourceIds.set(dict, id);
+    }
+    return id;
+  };
+  /** A content stream's bytes, or undefined when it can't be read or is too large to. */
+  const content = (stream: PDFStream): Uint8Array | undefined => {
+    let bytes: Uint8Array;
+    try {
+      bytes = streamBytes(stream, MAX_CONTENT_BYTES);
+    } catch {
+      return undefined;
+    }
+    contentBytes += bytes.length;
+    if (contentBytes > MAX_TOTAL_CONTENT_BYTES) throw new HttpError(422, "The PDF's pages hold too many drawing instructions to read");
+    return bytes;
+  };
   for (const index of pageIndices) {
     const node = pages[index].node;
     node.normalize();
@@ -71,11 +110,16 @@ export function inventory(doc: PDFDocument, pageIndices: number[]): Inventory {
     const chunks: Uint8Array[] = [];
     for (let i = 0; i < Contents.size(); i++) {
       const s = Contents.lookup(i);
-      if (s instanceof PDFStream) chunks.push(streamBytes(s), Uint8Array.of(0x0a));
+      const bytes = s instanceof PDFStream ? content(s) : undefined;
+      if (bytes) chunks.push(bytes, Uint8Array.of(0x0a));
     }
-    const visit = (ops: ContentStreamOperation[], resources: PDFDict | undefined, seenForms: Set<string>, depth: number) => {
+    // Forms already read on this page, by form and the resources its names
+    // resolve against: a form drawn again (or drawing itself) adds nothing new.
+    const walked = new Set<string>();
+    const visit = (ops: ContentStreamOperation[], resources: PDFDict | undefined, depth: number) => {
       for (const op of ops) {
         if (op.name !== "Do") continue;
+        if (++draws > MAX_DRAWS) throw new HttpError(422, `The PDF draws more than ${MAX_DRAWS} pictures and forms; too many to read`);
         const arg = op.args[0];
         if (!arg || typeof arg !== "object" || Array.isArray(arg) || (arg as { type?: string }).type !== "name") continue;
         const xobjects = resources?.lookup(PDFName.of("XObject"));
@@ -100,18 +144,20 @@ export function inventory(doc: PDFDocument, pageIndices: number[]): Inventory {
           }
           byId.set(entry.id, entry);
         } else if (subtype === PDFName.of("Form") && depth < MAX_FORM_DEPTH) {
-          const key = ref ? ref.toString() : "";
-          if (key && seenForms.has(key)) continue;
-          const formResources = obj.dict.lookup(PDFName.of("Resources"));
+          const own = obj.dict.lookup(PDFName.of("Resources"));
+          const formResources = own instanceof PDFDict ? own : resources;
+          const key = `${ref ? ref.toString() : "direct"}@${resourceId(formResources)}`;
+          if (walked.has(key)) continue;
+          walked.add(key);
+          const bytes = content(obj);
+          if (!bytes) continue;
           let formOps: ContentStreamOperation[];
           try {
-            formOps = parseContentStream(streamBytes(obj));
+            formOps = parseContentStream(bytes);
           } catch {
             continue;
           }
-          const nextSeen = new Set(seenForms);
-          if (key) nextSeen.add(key);
-          visit(formOps, formResources instanceof PDFDict ? formResources : resources, nextSeen, depth + 1);
+          visit(formOps, formResources, depth + 1);
         }
       }
     };
@@ -121,7 +167,7 @@ export function inventory(doc: PDFDocument, pageIndices: number[]): Inventory {
     } catch {
       continue; // A page whose content can't be read draws nothing we can find.
     }
-    visit(ops, Resources, new Set(), 0);
+    visit(ops, Resources, 0);
   }
   return { pageCount: pages.length, pagesRead: pageIndices.map((i) => i + 1), images: [...byId.values()], overflow };
 }
@@ -200,7 +246,7 @@ function colorInfo(cs: unknown, depth = 0): ColorInfo {
       const base = colorInfo(cs.lookup(1), depth + 1);
       const hival = num(cs.lookup(2));
       const lookup = cs.lookup(3);
-      const table = lookup instanceof PDFString || lookup instanceof PDFHexString ? lookup.asBytes() : lookup instanceof PDFStream ? safeStreamBytes(lookup) : undefined;
+      const table = lookup instanceof PDFString || lookup instanceof PDFHexString ? lookup.asBytes() : lookup instanceof PDFStream ? safeStreamBytes(lookup, 4 * 256) : undefined;
       if (base.components && !base.palette && hival !== undefined && hival >= 0 && hival <= 255 && table) {
         return { name: "Indexed", components: 1, palette: { base: base.components, table, hival } };
       }
@@ -222,8 +268,22 @@ export async function imageFile(entry: PdfImageEntry): Promise<{ bytes: Uint8Arr
   if (entry.width * entry.height > MAX_DECODE_PIXELS) {
     throw new HttpError(422, `Image ${entry.id} is ${entry.width} × ${entry.height} pixels, more than the ${MAX_DECODE_PIXELS} this API decodes`);
   }
+  if (sampleBytes(entry) > MAX_DECODE_BYTES) {
+    throw new HttpError(422, `Image ${entry.id} decodes to more than the ${MAX_DECODE_BYTES} bytes this API decodes`);
+  }
   const { channels, pixels } = toPixels(entry);
   return { bytes: await encodePng(pixels, entry.width, entry.height, channels), mimeType: "image/png" };
+}
+
+/** Whether a picture can be decoded into a PNG here, within this API's limits. */
+export function decodable(entry: PdfImageEntry): boolean {
+  return entry.form === "pixels" && entry.width * entry.height <= MAX_DECODE_PIXELS && sampleBytes(entry) <= MAX_DECODE_BYTES;
+}
+
+/** The bytes a picture's samples take once decoded. */
+function sampleBytes(entry: PdfImageEntry): number {
+  const comps = entry.color.palette ? 1 : (entry.color.components ?? 4);
+  return Math.ceil((entry.width * comps * entry.bitsPerComponent) / 8) * entry.height;
 }
 
 /** Decodes the samples into 8-bit gray or RGB. */
@@ -236,7 +296,9 @@ export function toPixels(entry: PdfImageEntry): { channels: 1 | 3; pixels: Uint8
   const rowBytes = Math.ceil((width * comps * bits) / 8);
   let data: Uint8Array;
   try {
-    data = unpredict(decodePDFRawStream(entry.stream as PDFRawStream).decode(), dict, rowBytes, comps, bits);
+    // A PNG predictor adds a byte to each row; a little slack covers padding.
+    // A stream that inflates past that is not the picture its size says.
+    data = unpredict(streamBytes(entry.stream, (rowBytes + 1) * height + 4096), dict, rowBytes, comps, bits);
   } catch (e) {
     throw new HttpError(422, `Image ${entry.id} could not be decoded: ${(e as Error).message}`);
   }
@@ -411,14 +473,49 @@ function rawBytes(stream: PDFStream): Uint8Array {
   return stream.getContents();
 }
 
-function streamBytes(stream: PDFStream): Uint8Array {
-  if (stream instanceof PDFRawStream) return decodePDFRawStream(stream).decode();
-  return stream.getContents();
+/** A decoder in the library's chain of filters (a port of pdf.js's DecodeStream). */
+interface Decoder {
+  ensureBuffer?: (requested: number) => Uint8Array;
+  stream?: unknown;
+  decode(): Uint8Array;
 }
 
-function safeStreamBytes(stream: PDFStream): Uint8Array | undefined {
+/**
+ * A stream's decoded bytes, refusing to decode past `cap` bytes: a small
+ * compressed stream can inflate to gigabytes. Every decoder grows its buffer
+ * through ensureBuffer before writing, so a limit there stops it at once,
+ * whatever the filters. A decoder further down the chain may hold more than
+ * the one reading it (hex and ASCII85 take more bytes than they give).
+ */
+function streamBytes(stream: PDFStream, cap: number): Uint8Array {
+  if (!(stream instanceof PDFRawStream)) {
+    const bytes = stream.getContents();
+    if (bytes.length > cap) throw new Error(`decodes to more than ${cap} bytes`);
+    return bytes;
+  }
+  const top = decodePDFRawStream(stream) as unknown as Decoder;
+  let limit = cap;
+  let link: unknown = top;
+  for (let depth = 0; depth < 8 && link && typeof link === "object"; depth++) {
+    const decoder = link as Decoder;
+    if (typeof decoder.ensureBuffer !== "function") break;
+    const grow = decoder.ensureBuffer.bind(decoder);
+    const max = limit;
+    decoder.ensureBuffer = (requested: number) => {
+      if (requested > max) throw new Error(`decodes to more than ${cap} bytes`);
+      return grow(requested);
+    };
+    limit *= 3;
+    link = decoder.stream;
+  }
+  const bytes = top.decode();
+  if (bytes.length > cap) throw new Error(`decodes to more than ${cap} bytes`);
+  return bytes;
+}
+
+function safeStreamBytes(stream: PDFStream, cap: number): Uint8Array | undefined {
   try {
-    return streamBytes(stream);
+    return streamBytes(stream, cap);
   } catch {
     return undefined;
   }

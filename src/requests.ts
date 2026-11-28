@@ -53,7 +53,7 @@ export const ImagesRequest = z
       .max(1024)
       .optional()
       .describe("Add a small JPEG preview to each listed picture, its long side this many pixels. Needs the IMAGES binding (see the README); without it previews are left out and previewsAvailable is false."),
-    previewLimit: z.number().int().min(1).max(100).default(20).describe("Previews in one reply, for the first pictures listed."),
+    previewLimit: z.number().int().min(1).max(100).default(20).describe("Previews in one reply, for the first pictures listed. A picture that can't be previewed is skipped, and pictures stored as raw pixels get previews only up to a fixed decoding budget."),
     ids: z
       .array(z.number().int().nonnegative())
       .max(20)
@@ -64,7 +64,7 @@ export const ImagesRequest = z
       .default("jpeg")
       .describe('"jpeg": every file a JPEG; a picture not stored as a plain JPEG is converted, which needs the IMAGES binding. "original": a stored JPEG as it is, anything else as a PNG.'),
     quality: z.number().int().min(1).max(100).default(90).describe("JPEG quality for converted pictures."),
-    store: z.boolean().default(true).describe("Save the files to R2 and return signed links; false returns them as base64."),
+    store: z.boolean().default(true).describe("Save the files to R2 and return signed links; false returns them as base64, up to 24 MB in one reply (a file past that gets an error asking for it alone or stored)."),
     prefix: prefix.describe('R2 key prefix for stored files. Default: "extracted/<uuid>/", which the recommended expiry rule deletes after 7 days.'),
     linkTtl: LinkTtl.optional(),
   })

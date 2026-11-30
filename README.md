@@ -98,7 +98,9 @@ The two expiry rules cover where the API saves results by default: `outputs/` (`
 
 Optional: `npx wrangler secret put SIGNING_KEY` — a separate key for download links (defaults to `API_KEY`). Changing it voids all links already handed out.
 
-Local dev: copy `.dev.vars.example` to `.dev.vars`, then `npm run dev`. Tests: `npm test`. After changing a schema or route, run `npm run openapi` to regenerate `openapi.json`; `npm test` fails until you do. `npm run lint:openapi` checks the spec with Spectral. CI runs the typecheck, the tests, the spec check and a build of the Worker on every pull request and push to `main`.
+Local dev: copy `.dev.vars.example` to `.dev.vars`, then `npm run dev`. Tests: `npm test`. After changing a schema or route, run `npm run openapi` to regenerate `openapi.json`; `npm test` fails until you do. `npm run lint:openapi` checks the spec with Spectral. CI runs the typecheck, the tests, the memory checks (`npm run test:memory`), the spec check and a build of the Worker on every pull request and push to `main`.
+
+Releasing: `npm run release -- 0.6.0 "what changed, in one line"` from an up-to-date `main`. It sets the version in `package.json` and `openapi.json`, runs every check CI runs, then commits, tags `v0.6.0`, pushes, deploys and waits for the live Worker to report the new version. Nothing is committed unless every check passes. With `PDFMILL_KEY` set to the Worker's `API_KEY`, it also lists the pictures of a small PDF on the live Worker.
 
 ## Auth and access
 

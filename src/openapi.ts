@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { license, version } from "../package.json";
+import { MAX_DECODE_PIXELS } from "./pdfImages";
 import { SOURCE_KINDS, SOURCE_OBJECT_IDS } from "./schemas";
 // Imported for their side effect: every schema with an `id` registers itself.
 import "./requests";
@@ -279,7 +280,7 @@ export function openApiDocument() {
         tag: "Inspect",
         summary: "Pictures in a PDF, with previews, as JPEG files",
         description:
-          'Lists the pictures embedded in a PDF (photos, logos, scans), each once, by a stable id, without decoding them. "minSide" leaves out logos and icons; "preview" adds a small JPEG of each. Pass chosen "ids" to get them in full: a stored JPEG comes out byte for byte, anything else is decoded and, with "format": "jpeg", converted to JPEG. Previews and conversion need the IMAGES binding. Pictures with more than 8 million pixels that need decoding are refused per id.',
+          `Lists the pictures embedded in a PDF (photos, logos, scans), each once, by a stable id, without decoding them. "minSide" leaves out logos and icons; "preview" adds a small JPEG of each. Pass chosen "ids" to get them in full: a stored JPEG comes out byte for byte, anything else is decoded and, with "format": "jpeg", converted to JPEG. Previews and conversion need the IMAGES binding. Pictures with more than ${MAX_DECODE_PIXELS / 1_000_000} million pixels that need decoding are refused per id.`,
         request: "ImagesRequest",
         reply: ok("ImagesResponse"),
         rawPdf: true,

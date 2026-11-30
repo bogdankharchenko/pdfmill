@@ -7,8 +7,8 @@ import { PDFArray, PDFDict, type PDFDocument, PDFHexString, PDFName, PDFNumber, 
 
 /** Most bookmarks read from, or written to, one document. */
 export const MAX_BOOKMARKS = 10_000;
-/** Deepest bookmark nesting followed. */
-const MAX_BOOKMARK_DEPTH = 32;
+/** Deepest bookmark nesting followed, or written. */
+export const MAX_BOOKMARK_DEPTH = 32;
 /** Most named destinations read from one document. */
 const MAX_NAMED_DESTS = 50_000;
 /** Deepest name or number tree followed. */
@@ -17,6 +17,12 @@ const MAX_TREE_DEPTH = 32;
 const MAX_PAGE_ANNOTS = 5_000;
 /** Most page label ranges read from one document. */
 const MAX_LABEL_RANGES = 10_000;
+/** Longest text kept from the file for a reply: a title, a comment, a label. Longer is cut, with "…". */
+const MAX_TEXT = 1_000;
+/** Longest address kept from a link. */
+const MAX_URL = 2_000;
+/** Longest page label written out; letter labels past it ("AAAA…") become digits. */
+const MAX_LABEL = 64;
 
 const name = (s: string) => PDFName.of(s);
 
@@ -26,9 +32,18 @@ export interface Target {
   view: PDFObject[];
 }
 
-/** Text from a PDF string, either encoding. */
-export function text(obj: PDFObject | undefined): string | undefined {
-  return obj instanceof PDFString || obj instanceof PDFHexString ? obj.decodeText() : undefined;
+/** Text from a PDF string, either encoding, cut to `max` characters. */
+export function text(obj: PDFObject | undefined, max = MAX_TEXT): string | undefined {
+  if (!(obj instanceof PDFString || obj instanceof PDFHexString)) return undefined;
+  const value = obj.decodeText();
+  return value.length > max ? `${value.slice(0, max - 1)}…` : value;
+}
+
+/** ASCII text as a hex string: nothing in it can end the string early and become PDF syntax, as "(" and ")" can in a literal one. */
+function asciiHex(value: string): PDFHexString {
+  let hex = "";
+  for (let i = 0; i < value.length; i++) hex += value.charCodeAt(i).toString(16).padStart(2, "0");
+  return PDFHexString.of(hex);
 }
 
 /**
@@ -77,7 +92,7 @@ function readNameTree(node: PDFDict, into: Map<string, PDFObject>, seen: Set<PDF
   const names = node.lookup(name("Names"));
   if (names instanceof PDFArray) {
     for (let i = 0; i + 1 < names.size() && into.size < MAX_NAMED_DESTS; i += 2) {
-      const key = text(names.lookup(i));
+      const key = text(names.lookup(i), Infinity);
       if (key !== undefined && !into.has(key)) into.set(key, names.get(i + 1));
     }
   }
@@ -135,6 +150,11 @@ export async function copyPagesKeepingLinks(dest: PDFDocument, src: PDFDocument,
   // (/P), and where its link went (a page index, or null for nowhere).
   const plans = new Map<number, { hadPage: boolean; link?: { index: number | null; view: PDFObject[] } }[]>();
   const restore: (() => void)[] = [];
+  // Stripping and restoring leaves each annotation as it was: don't let an
+  // incremental save write them again (on a signed page, that would rewrite
+  // the signature's widget).
+  const snapshot = src.context.snapshot;
+  src.context.snapshot = undefined;
   let copies: PDFPage[];
   try {
     for (const i of new Set(indices)) {
@@ -166,6 +186,26 @@ export async function copyPagesKeepingLinks(dest: PDFDocument, src: PDFDocument,
     copies = await dest.copyPages(src, indices);
   } finally {
     for (const undo of restore.reverse()) undo();
+    src.context.snapshot = snapshot;
+  }
+  // The copier copies an object once, so a page taken twice gives both
+  // copies the same annotations. Give each later copy its own (form field
+  // widgets stay shared: they belong to their field).
+  const owned = new Set<PDFArray>();
+  for (const copy of copies) {
+    const list = copy.node.lookup(name("Annots"));
+    if (!(list instanceof PDFArray)) continue;
+    if (!owned.has(list)) {
+      owned.add(list);
+      continue;
+    }
+    const own = list.asArray().map((item) => {
+      const annot = item instanceof PDFRef ? dest.context.lookup(item) : item;
+      return annot instanceof PDFDict && annot.lookup(name("Subtype")) !== name("Widget") ? dest.context.register(annot.clone(dest.context)) : item;
+    });
+    const fresh = dest.context.obj(own);
+    owned.add(fresh);
+    copy.node.set(name("Annots"), fresh);
   }
   const copyOf = new Map<number, PDFRef>();
   indices.forEach((i, j) => copyOf.has(i) || copyOf.set(i, copies[j].ref));
@@ -228,8 +268,10 @@ export function retarget(doc: PDFDocument, moved: Map<PDFRef, PDFRef | undefined
       annot.set(name("Dest"), next);
     }
   }
-  const open = doc.catalog.get(name("OpenAction"));
-  const opens = open instanceof PDFArray || open instanceof PDFRef ? update(explicit(doc, open)) : undefined;
+  // The page a viewer opens: a destination, or a GoTo action holding one.
+  const open = doc.catalog.lookup(name("OpenAction"));
+  const goTo = open instanceof PDFDict && open.lookup(name("S")) === name("GoTo");
+  const opens = goTo ? update(dests.resolve(open.get(name("D")))) : open instanceof PDFArray ? update(explicit(doc, open)) : undefined;
   if (opens === null) doc.catalog.delete(name("OpenAction"));
   else if (opens) doc.catalog.set(name("OpenAction"), opens);
 }
@@ -242,6 +284,21 @@ export interface NewBookmark {
   target?: Target;
   open?: boolean;
   children?: NewBookmark[];
+}
+
+/** The first `MAX_BOOKMARKS` of `list`, nested at most `MAX_BOOKMARK_DEPTH` deep: for bookmarks built from files, which are trimmed rather than refused. */
+export function trimBookmarks(list: NewBookmark[]): NewBookmark[] {
+  let left = MAX_BOOKMARKS;
+  const trim = (items: NewBookmark[], depth: number): NewBookmark[] => {
+    const out: NewBookmark[] = [];
+    for (const b of items) {
+      if (left <= 0) break;
+      left--;
+      out.push({ ...b, children: depth + 1 < MAX_BOOKMARK_DEPTH ? trim(b.children ?? [], depth + 1) : [] });
+    }
+    return out;
+  };
+  return trim(list, 0);
 }
 
 /** A bookmark read from a file: the page it opens is a 0-based index, or null when it goes nowhere in this document. */
@@ -303,12 +360,12 @@ export function addBookmarks(doc: PDFDocument, items: NewBookmark[], replace: bo
   /** Writes `list` under `parent`, after its existing children; returns how many items it adds that show when `parent` is open. */
   const write = (parent: PDFDict, parentRef: PDFRef, list: NewBookmark[]): number => {
     let visible = 0;
-    let last = parent.get(name("Last"));
+    let last: PDFRef | undefined = lastChild(doc, parent);
     for (const b of list) {
       const dict = ctx.obj({ Title: PDFHexString.fromText(b.title), Parent: parentRef });
       if (b.target) dict.set(name("Dest"), ctx.obj([b.target.ref, ...b.target.view]));
       const ref = ctx.register(dict);
-      if (last instanceof PDFRef) {
+      if (last) {
         dict.set(name("Prev"), last);
         (ctx.lookup(last) as PDFDict).set(name("Next"), ref);
       } else parent.set(name("First"), ref);
@@ -323,6 +380,22 @@ export function addBookmarks(doc: PDFDocument, items: NewBookmark[], replace: bo
   const added = write(root, rootRef, items);
   const count = root.lookup(name("Count"));
   root.set(name("Count"), PDFNumber.of((count instanceof PDFNumber ? Math.max(0, count.asNumber()) : 0) + added));
+}
+
+/**
+ * The last of an outline item's children, found by walking from /First:
+ * some files' /Last is missing or wrong. Undefined when it has none.
+ */
+function lastChild(doc: PDFDocument, parent: PDFDict): PDFRef | undefined {
+  let last: PDFRef | undefined;
+  const seen = new Set<PDFRef>();
+  for (let ref = parent.get(name("First")); ref instanceof PDFRef && !seen.has(ref) && seen.size < MAX_BOOKMARKS; ) {
+    if (!(doc.context.lookup(ref) instanceof PDFDict)) break;
+    seen.add(ref);
+    last = ref;
+    ref = (doc.context.lookup(ref) as PDFDict).get(name("Next"));
+  }
+  return last;
 }
 
 /** A view that shows the top of `page`, at the reader's zoom. */
@@ -388,7 +461,8 @@ export function readPageLabels(doc: PDFDocument): string[] | null {
     const style = label.lookup(name("S"));
     const st = label.lookup(name("St"));
     const n = (st instanceof PDFNumber ? st.asNumber() : 1) + i - from;
-    labels.push((text(label.lookup(name("P"))) ?? "") + (style instanceof PDFName ? numberAs(style.decodeText(), n) : ""));
+    const full = (text(label.lookup(name("P")), MAX_LABEL) ?? "") + (style instanceof PDFName ? numberAs(style.decodeText(), n) : "");
+    labels.push(full.length > MAX_LABEL ? `${full.slice(0, MAX_LABEL - 1)}…` : full);
   }
   return labels;
 }
@@ -400,7 +474,7 @@ function numberAs(style: string, n: number): string {
     const roman = toRoman(n);
     return style === "r" ? roman.toLowerCase() : roman;
   }
-  if (style === "A" || style === "a") {
+  if ((style === "A" || style === "a") && Math.floor((n - 1) / 26) < MAX_LABEL) {
     const letter = String.fromCharCode(65 + ((n - 1) % 26)).repeat(Math.floor((n - 1) / 26) + 1);
     return style === "a" ? letter.toLowerCase() : letter;
   }
@@ -441,7 +515,7 @@ export function addLink(doc: PDFDocument, page: PDFPage, area: { x: number; y: n
     F: 4,
     P: page.ref,
   });
-  if ("url" in to) link.set(name("A"), ctx.obj({ S: "URI", URI: PDFString.of(to.url) }));
+  if ("url" in to) link.set(name("A"), ctx.obj({ S: "URI", URI: asciiHex(to.url) }));
   else link.set(name("Dest"), ctx.obj([to.target.ref, ...to.target.view]));
   const ref = ctx.register(link);
   const annots = page.node.lookup(name("Annots"));
@@ -460,12 +534,12 @@ export interface PageLinks {
  * (comments, highlights, stamps…). Form fields are listed with the form.
  * Reads at most `budget.left` annotations, counting them off.
  */
-export function pageLinks(page: PDFPage, dests: Destinations, pageIndex: Map<PDFRef, number>, budget: { left: number; omitted: number }): PageLinks {
+export function pageLinks(page: PDFPage, dests: Destinations, pageIndex: Map<PDFRef, number>, budget: { left: number; chars: number; omitted: number }): PageLinks {
   const out: PageLinks = { links: [], annotations: [] };
   const list = page.node.lookup(name("Annots"));
   if (!(list instanceof PDFArray)) return out;
   for (let k = 0; k < list.size(); k++) {
-    if (budget.left <= 0) {
+    if (budget.left <= 0 || budget.chars <= 0) {
       budget.omitted += list.size() - k;
       break;
     }
@@ -477,15 +551,20 @@ export function pageLinks(page: PDFPage, dests: Destinations, pageIndex: Map<PDF
     if (!area || !(subtype instanceof PDFName) || subtype === name("Widget") || subtype === name("Popup")) continue;
     if (subtype === name("Link")) {
       const action = annot.lookup(name("A"));
-      const uri = action instanceof PDFDict && action.lookup(name("S")) === name("URI") ? text(action.lookup(name("URI"))) : undefined;
-      if (uri !== undefined) out.links.push({ ...area, url: uri });
+      const uri = action instanceof PDFDict && action.lookup(name("S")) === name("URI") ? text(action.lookup(name("URI")), MAX_URL) : undefined;
+      if (uri !== undefined) {
+        budget.chars -= uri.length;
+        out.links.push({ ...area, url: uri });
+      }
       else if (localDest(annot)) {
         const target = dests.of(annot);
         out.links.push({ ...area, page: target ? (pageIndex.get(target.ref) ?? null) : null });
       }
       continue;
     }
-    out.annotations.push({ type: subtype.decodeText(), ...area, contents: text(annot.lookup(name("Contents"))) ?? null });
+    const contents = text(annot.lookup(name("Contents"))) ?? null;
+    budget.chars -= contents?.length ?? 0;
+    out.annotations.push({ type: subtype.decodeText().slice(0, 64), ...area, contents });
   }
   return out;
 }

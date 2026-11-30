@@ -4685,7 +4685,7 @@
             "description": "The first page's number.",
             "type": "integer",
             "exclusiveMinimum": 0,
-            "maximum": 9007199254740991
+            "maximum": 1000000
           }
         },
         "required": [

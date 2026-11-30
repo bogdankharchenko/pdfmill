@@ -7,8 +7,8 @@ import type { Env } from "./env";
 import { HttpError, badRequest } from "./errors";
 import { documentInfo, documentScripts, extractText, joinText, lockedInfo } from "./inspect";
 import { openApiDocument } from "./openapi";
-import { Editor, Operation, addSource, checkBookmarkCount, checkText, embedFontSpec } from "./operations";
-import { type NewBookmark, addBookmarks, copyPagesKeepingLinks, topOf } from "./navigation";
+import { Editor, Operation, addSource, checkText, embedFontSpec } from "./operations";
+import { type NewBookmark, addBookmarks, copyPagesKeepingLinks, topOf, trimBookmarks } from "./navigation";
 import { resolvePages } from "./pages";
 import type { ExtractResponse, ImagesResponse, MeasureResponse, PdfResult, SplitResponse } from "./replies";
 import { CreateRequest, EditRequest, ExtractRequest, ImagesRequest, InfoRequest, MeasureRequest, MergeRequest, ScriptsRequest, SplitRequest, TextRequest } from "./requests";
@@ -77,18 +77,35 @@ function fileKey(c: C): string {
  * - Raw file body (PDF, sniffed even without a content type), with options in ?options=.
  * When no source is given, the lone file, the "file" field, or the lone PDF becomes the source.
  */
+/** Deepest nesting a request's JSON may have: past it, validating it recursively would overflow the stack. Bookmarks, the deepest part, need about 70. */
+const MAX_JSON_DEPTH = 128;
+
+/** Whether `value` nests deeper than `max` objects and arrays, found without recursion. */
+function nestsDeeper(value: unknown, max: number): boolean {
+  const stack: [unknown, number][] = [[value, 1]];
+  while (stack.length) {
+    const [v, depth] = stack.pop()!;
+    if (typeof v !== "object" || v === null) continue;
+    if (depth > max) return true;
+    for (const child of Array.isArray(v) ? v : Object.values(v)) stack.push([child, depth + 1]);
+  }
+  return false;
+}
+
 async function readRequest(c: C): Promise<{ body: Record<string, unknown>; uploads: Upload[] }> {
   const type = (c.req.header("content-type") ?? "").toLowerCase();
   const files: Omit<Upload, "ref">[] = [];
   let body: Record<string, unknown> = {};
   const parse = (s: string, what: string) => {
+    let v: unknown;
     try {
-      const v = JSON.parse(s);
-      if (typeof v !== "object" || v === null || Array.isArray(v)) throw new Error();
-      return v as Record<string, unknown>;
+      v = JSON.parse(s);
     } catch {
       throw badRequest(`${what} must be a JSON object`);
     }
+    if (typeof v !== "object" || v === null || Array.isArray(v)) throw badRequest(`${what} must be a JSON object`);
+    if (nestsDeeper(v, MAX_JSON_DEPTH)) throw badRequest(`${what} nests more than ${MAX_JSON_DEPTH} levels deep`);
+    return v as Record<string, unknown>;
   };
   if (type.startsWith("multipart/form-data")) {
     const form = await c.req.formData();
@@ -564,8 +581,9 @@ app.post("/pdf/merge", async (c) => {
   const bookmarks: NewBookmark[] = [];
   for (const [i, src] of req.sources.entries()) {
     try {
-      const added = await addSource(doc, await read(i), src);
-      if (req.bookmarks) bookmarks.push({ title: sourceTitle(src, i, ctx), target: topOf(added.first), children: added.bookmarks });
+      const added = await addSource(doc, await read(i), src, undefined, req.bookmarks);
+      // A source whose pages took none adds no pages, and no bookmark.
+      if (req.bookmarks && added.first) bookmarks.push({ title: sourceTitle(src, i, ctx), target: topOf(added.first), children: added.bookmarks });
     } catch (e) {
       if (e instanceof HttpError) {
         e.message = `sources[${i}]: ${e.message}`;
@@ -574,10 +592,8 @@ app.post("/pdf/merge", async (c) => {
       throw new HttpError(422, `sources[${i}]: ${(e as Error).message}`);
     }
   }
-  if (bookmarks.length) {
-    checkBookmarkCount(bookmarks);
-    addBookmarks(doc, bookmarks, false);
-  }
+  // Built from the sources' own outlines, so trimmed to what a document may hold rather than refused.
+  if (bookmarks.length) addBookmarks(doc, trimBookmarks(bookmarks), false);
   await runOps(c, doc, uploads, req.operations);
   return sendPdf(c, doc, req.output);
 });

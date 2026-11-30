@@ -89,6 +89,8 @@ function viewerPreferences(doc: PDFDocument) {
 
 /** Links and annotations listed in one request, over every page. */
 const MAX_LISTED_ANNOTATIONS = 20_000;
+/** Characters of link addresses and comment text listed in one request: a file can share one long comment among thousands of annotations. */
+const MAX_LISTED_CHARS = 2_000_000;
 
 /**
  * Each page's label, links and annotations, and the bookmarks. A file whose
@@ -105,7 +107,7 @@ function navigation(doc: PDFDocument): Pick<InfoResponse, "bookmarks" | "bookmar
     // An unreadable label tree: pages show their plain numbers.
   }
   const dests = new Destinations(doc);
-  const budget = { left: MAX_LISTED_ANNOTATIONS, omitted: 0 };
+  const budget = { left: MAX_LISTED_ANNOTATIONS, chars: MAX_LISTED_CHARS, omitted: 0 };
   const perPage = pages.map((p, i) => {
     let found: ReturnType<typeof pageLinks> = { links: [], annotations: [] };
     try {

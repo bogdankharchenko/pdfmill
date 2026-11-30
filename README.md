@@ -249,7 +249,7 @@ Download a stored result with `GET /files/<key>` (with the key) or its signed `u
 
 Field types: `text`, `checkbox`, `dropdown`, `optionList`, `radio`, `button`, `signature`. Signature fields are listed but can't be filled or signed.
 
-`label` is the page number viewers show (null when the document sets none). A link has `url`, or `page`: the page it goes to, or null when that page isn't in the document. `annotations` lists comments, highlights, stamps and other markup; form fields are in `form`. Up to 10,000 bookmarks and 20,000 links and annotations are listed; `bookmarksTruncated` and `annotationsOmitted` say what wasn't.
+`label` is the page number viewers show (null when the document sets none). A link has `url`, or `page`: the page it goes to, or null when that page isn't in the document. `url` is the address as the file writes it, which can be anything (`javascript:`, `data:`, …): check its scheme before showing it as a clickable link. Links that launch programs, run JavaScript or open other files aren't listed. Text from the file is cut at 1,000 characters (addresses at 2,000, labels at 64). `annotations` lists comments, highlights, stamps and other markup; form fields are in `form`. Up to 10,000 bookmarks and 20,000 links and annotations are listed; `bookmarksTruncated` and `annotationsOmitted` say what wasn't.
 
 A locked PDF sent without its password returns only `{ "pageCount", "encrypted": true, "needsPassword": true, "pages" }`.
 

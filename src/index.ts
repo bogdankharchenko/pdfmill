@@ -80,14 +80,27 @@ function fileKey(c: C): string {
 /** Deepest nesting a request's JSON may have: past it, validating it recursively would overflow the stack. Bookmarks, the deepest part, need about 70. */
 const MAX_JSON_DEPTH = 128;
 
-/** Whether `value` nests deeper than `max` objects and arrays, found without recursion. */
+/**
+ * Whether `value` nests deeper than `max` objects and arrays, found without
+ * recursion. Only objects and arrays are stacked, and nothing is copied, so
+ * a flat body of millions of numbers costs no memory.
+ */
 function nestsDeeper(value: unknown, max: number): boolean {
-  const stack: [unknown, number][] = [[value, 1]];
+  if (typeof value !== "object" || value === null) return false;
+  const stack: object[] = [value];
+  const depths: number[] = [1];
   while (stack.length) {
-    const [v, depth] = stack.pop()!;
-    if (typeof v !== "object" || v === null) continue;
+    const v = stack.pop() as Record<string, unknown> | unknown[];
+    const depth = depths.pop() as number;
     if (depth > max) return true;
-    for (const child of Array.isArray(v) ? v : Object.values(v)) stack.push([child, depth + 1]);
+    const push = (child: unknown) => {
+      if (typeof child === "object" && child !== null) {
+        stack.push(child);
+        depths.push(depth + 1);
+      }
+    };
+    if (Array.isArray(v)) for (let i = 0; i < v.length; i++) push(v[i]);
+    else for (const key in v) push(v[key]);
   }
   return false;
 }

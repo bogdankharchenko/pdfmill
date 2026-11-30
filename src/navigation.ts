@@ -19,6 +19,8 @@ const MAX_PAGE_ANNOTS = 5_000;
 const MAX_LABEL_RANGES = 10_000;
 /** Longest text kept from the file for a reply: a title, a comment, a label. Longer is cut, with "…". */
 const MAX_TEXT = 1_000;
+/** Bookmark title characters read from one document. */
+const MAX_TITLE_CHARS = 1_000_000;
 /** Longest address kept from a link. */
 const MAX_URL = 2_000;
 /** Longest page label written out; letter labels past it ("AAAA…") become digits. */
@@ -153,6 +155,9 @@ export async function copyPagesKeepingLinks(dest: PDFDocument, src: PDFDocument,
   // Stripping and restoring leaves each annotation as it was: don't let an
   // incremental save write them again (on a signed page, that would rewrite
   // the signature's widget).
+  // Flush first: copying writes the document's pending attachments and
+  // scripts, a change an incremental save must see.
+  await src.flush();
   const snapshot = src.context.snapshot;
   src.context.snapshot = undefined;
   let copies: PDFPage[];
@@ -199,10 +204,23 @@ export async function copyPagesKeepingLinks(dest: PDFDocument, src: PDFDocument,
       owned.add(list);
       continue;
     }
+    // Clone each annotation, then point a clone's popup, its popup's parent
+    // and a reply's /IRT at the clones, so each copy's notes stay its own.
+    const clones = new Map<PDFRef, PDFRef>();
     const own = list.asArray().map((item) => {
       const annot = item instanceof PDFRef ? dest.context.lookup(item) : item;
-      return annot instanceof PDFDict && annot.lookup(name("Subtype")) !== name("Widget") ? dest.context.register(annot.clone(dest.context)) : item;
+      if (!(annot instanceof PDFDict) || annot.lookup(name("Subtype")) === name("Widget")) return item;
+      const ref = dest.context.register(annot.clone(dest.context));
+      if (item instanceof PDFRef) clones.set(item, ref);
+      return ref;
     });
+    for (const ref of clones.values()) {
+      const clone = dest.context.lookup(ref) as PDFDict;
+      for (const key of ["Popup", "Parent", "IRT"]) {
+        const to = clone.get(name(key));
+        if (to instanceof PDFRef && clones.has(to)) clone.set(name(key), clones.get(to) as PDFRef);
+      }
+    }
     const fresh = dest.context.obj(own);
     owned.add(fresh);
     copy.node.set(name("Annots"), fresh);
@@ -332,16 +350,20 @@ export function readBookmarks(doc: PDFDocument): { bookmarks: ReadBookmark[]; tr
   const dests = new Destinations(doc);
   const seen = new Set<PDFDict>([root]);
   let truncated = false;
+  // Titles read in all: a file can give thousands of bookmarks one long title.
+  let chars = MAX_TITLE_CHARS;
   const read = (parent: PDFDict, depth: number): ReadBookmark[] => {
     const out: ReadBookmark[] = [];
     for (let item = parent.lookup(name("First")); item instanceof PDFDict && !seen.has(item); item = item.lookup(name("Next"))) {
-      if (seen.size > MAX_BOOKMARKS || depth >= MAX_BOOKMARK_DEPTH) {
+      if (seen.size > MAX_BOOKMARKS || depth >= MAX_BOOKMARK_DEPTH || chars <= 0) {
         truncated = true;
         break;
       }
       seen.add(item);
       const target = dests.of(item);
-      out.push({ title: text(item.lookup(name("Title"))) ?? "", page: target ? (pageIndex.get(target.ref) ?? null) : null, children: read(item, depth + 1) });
+      const title = text(item.lookup(name("Title"))) ?? "";
+      chars -= title.length;
+      out.push({ title, page: target ? (pageIndex.get(target.ref) ?? null) : null, children: read(item, depth + 1) });
     }
     return out;
   };

@@ -1,0 +1,62 @@
+src/navigation.ts
+  s_a47115f4166bc2::t_6c5a8114436069 297-299
+  s_a47115f4166bc2::t_9fa58e4292edce 300-302
+  s_a47115f4166bc2::t_d72e9aeb301571 1-296,303-491
+test/memory/entry.ts
+  s_a47115f4166bc2::t_69c35a0f3708fa 4
+  s_a47115f4166bc2::t_46786f92b1678c 3
+src/requests.ts
+  s_a47115f4166bc2::t_706f563dfb690c 119-122
+test/memory/images.test.mjs
+  s_a47115f4166bc2::t_b570225bd62080 4,6
+  s_a47115f4166bc2::t_69c35a0f3708fa 3
+src/schemas.ts
+  s_a47115f4166bc2::t_706f563dfb690c 116
+src/inspect.ts
+  s_a47115f4166bc2::t_dffbbea92397af 16,90-132,135,166-169
+README.md
+  s_a47115f4166bc2::t_acad67dc22ddcc 15,39-41,49,214,230-236,252-253,397-407
+  s_a47115f4166bc2::t_84ee7224a8ad93 408
+src/operations.ts
+  s_a47115f4166bc2::t_6b0456d6093308 21
+  s_a47115f4166bc2::t_09571676d5410a 36,108-127,181,410-441,541-543,550,553-554,557-579,654-655,671-677,765-768,775-776,779-782,787,844-871
+  s_a47115f4166bc2::t_3d942a2794d48a 872
+openapi.json
+  s_a47115f4166bc2::t_812659df2e91fb 2379-2384,2443-2448,2498-2503,2553-2558,2817-2849,3191,4574-4718,5240-5248,5308-5310,5620-5624,5864-6033,6451,6454-6470,6500-6502
+test/memory/harness.mjs
+  s_a47115f4166bc2::t_46786f92b1678c 1,4-12,15-17,19-22,24-27,30-31,38-57
+  s_a47115f4166bc2::t_93dcb75ade9563 2-3,13-14,18,23,28-29,32-37
+test/memory/list.mjs
+  s_a47115f4166bc2::t_46786f92b1678c 1-2,4-5,10,14,28-29,34
+  s_a47115f4166bc2::t_69c35a0f3708fa 6,11,30-33
+src/sources.ts
+  s_a47115f4166bc2::t_09fd2ad11c2cf1 219-239
+src/replies.ts
+  s_a47115f4166bc2::t_dffbbea92397af 45-84,159-162
+test/navigation.test.ts
+  s_a47115f4166bc2::t_a4e5bec7b0a8c9 2-3,5-139,141-159,165-297
+  s_a47115f4166bc2::t_9d2483b65baf0d 140
+  s_a47115f4166bc2::t_09fd2ad11c2cf1 1,4,160-164
+src/index.ts
+  s_a47115f4166bc2::t_08e0e75fa34d43 10-11,564,567-568,577-580,600
+  s_a47115f4166bc2::t_09fd2ad11c2cf1 19
+test/memory/navigation.test.mjs
+  s_a47115f4166bc2::t_aa96700aa0a201 14-16,21,28,33,35
+  s_a47115f4166bc2::t_69c35a0f3708fa 1-13,17-20,22-27,29-32,34,36-47
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b23262f580e62caac9d3812083c191541216624a",
+  "prompts": {},
+  "sessions": {
+    "s_a47115f4166bc2": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "0a96b26f-fe3d-4739-8de5-715672d8949f",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Bogdan Kharchenko <scriptor@gmail.com>"
+    }
+  }
+}

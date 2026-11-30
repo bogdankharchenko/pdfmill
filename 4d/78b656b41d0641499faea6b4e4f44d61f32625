@@ -1,0 +1,31 @@
+src/drawScanner.ts
+  s_a47115f4166bc2::t_5c141bd005949d 12-29,45-46,57,60-62,64,74-82,84,87,91,93,98,107,115,124,131,136,148,158,182
+  s_a47115f4166bc2::t_2fd899aaf233b9 1-11,30-44,47-56,58-59,63,65-73,83,85-86,88-90,92,94-97,99-106,108-113,116,118-122,125-126,129-130,132-135,137-147,149-157,159-181,183-184
+  s_a47115f4166bc2::t_b21c4a51b7834e 114,117,123,127-128
+test/images.test.ts
+  s_a47115f4166bc2::t_ea54a37549de76 244-245,247-264
+  s_a47115f4166bc2::t_df6bd15ae811b4 205-215
+  s_a47115f4166bc2::t_e8e723b0305618 246
+test/drawScanner.test.ts
+  s_a47115f4166bc2::t_4dac4415cb8713 2-61,63-97
+  s_a47115f4166bc2::t_6a402981ae9a3e 1,62
+src/pdfImages.ts
+  s_a47115f4166bc2::t_e1a31d433b77b8 15,113-135,137-150,153-156,158
+  s_a47115f4166bc2::t_ab651386528389 73-74
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4d78b656b41d0641499faea6b4e4f44d61f32625",
+  "prompts": {},
+  "sessions": {
+    "s_a47115f4166bc2": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "0a96b26f-fe3d-4739-8de5-715672d8949f",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Bogdan Kharchenko <scriptor@gmail.com>"
+    }
+  }
+}

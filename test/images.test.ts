@@ -154,6 +154,25 @@ describe("/pdf/images", () => {
     expect([...indexed.pixels.subarray(0, 6)]).toEqual([255, 0, 0, 0, 255, 0]);
   });
 
+  it("returns a JPEG stored under a text filter as the JPEG it is", async () => {
+    // ReportLab stores photos as [/ASCII85Decode /DCTDecode]; some writers use hex.
+    for (const [filter, text] of [["ASCII85Decode", ascii85], ["ASCIIHexDecode", hex]] as const) {
+      const doc = await PDFDocument.create();
+      doc.addPage([612, 792]);
+      const photo = doc.context.register(
+        doc.context.stream(text(fixture("TEST_PHOTO")), { Type: "XObject", Subtype: "Image", Width: 640, Height: 480, ColorSpace: "DeviceRGB", BitsPerComponent: 8, Filter: [filter, "DCTDecode"] }),
+      );
+      drawRef(doc, 0, photo, 320, 240);
+      const bytes = await doc.save();
+      const listed = await images({ source: { base64: b64(bytes) }, preview: 64 });
+      expect(listed.images).toMatchObject([{ id: photo.objectNumber, width: 640, height: 480, filter: "DCTDecode", available: true }]);
+      expect(listed.images[0].preview).toMatchObject({ mimeType: "image/jpeg", width: 64 });
+      const res = await images({ source: { base64: b64(bytes) }, ids: [photo.objectNumber], store: false });
+      expect(res.files![0]).toMatchObject({ id: photo.objectNumber, mimeType: "image/jpeg", converted: false });
+      expect(fromB64((res.files![0] as { base64: string }).base64)).toEqual(fixture("TEST_PHOTO"));
+    }
+  });
+
   it("opens a PDF locked only against editing without a password", async () => {
     const { bytes, refs } = await brochure();
     const locked = await json(post("/pdf/edit", { source: { base64: b64(bytes) }, operations: [{ op: "encrypt", ownerPassword: "owner-secret", algorithm: "AES-128" }] }));
@@ -187,6 +206,29 @@ describe("/pdf/images", () => {
     expect((await res.json<ImagesResponse>()).images).toHaveLength(3);
   });
 });
+
+/** Bytes as ASCII85 text, as a PDF's ASCII85Decode filter reads it. */
+function ascii85(bytes: Uint8Array): string {
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 4) {
+    const n = Math.min(4, bytes.length - i);
+    let v = 0;
+    for (let k = 0; k < 4; k++) v = v * 256 + (k < n ? bytes[i + k] : 0);
+    if (v === 0 && n === 4) {
+      out += "z";
+      continue;
+    }
+    let group = "";
+    for (let k = 0; k < 5; k++, v = Math.floor(v / 85)) group = String.fromCharCode(33 + (v % 85)) + group;
+    out += group.slice(0, n + 1);
+  }
+  return `${out}~>`;
+}
+
+/** Bytes as hex text, as a PDF's ASCIIHexDecode filter reads it. */
+function hex(bytes: Uint8Array): string {
+  return `${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}>`;
+}
 
 /** A form XObject that draws each of `draws` (name → ref) `times` times. */
 function form(doc: PDFDocument, ref: PDFRef, draws: Record<string, PDFRef>, times = 1) {

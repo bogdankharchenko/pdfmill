@@ -18,6 +18,7 @@ import {
   PDFOptionList,
   PDFPage,
   PDFRadioGroup,
+  type PDFRef,
   PDFTextField,
   PrintScaling,
   ReadingDirection,
@@ -32,6 +33,7 @@ import { badRequest } from "./errors";
 import { Alignment, FIELD_EVENTS, applySettings, createField, fieldSettings, setFieldImage, setFieldScript, type Widget } from "./forms";
 import { addImagePage, drawImageInBox, embedImage, imageKind, uprightSize } from "./images";
 import { COPYRIGHT, COPYRIGHT_URL, CUSTOM_KEY, foreignXmp, setInfo, writeXmp } from "./metadata";
+import { LABEL_STYLES, type LabelStyle, MAX_BOOKMARKS, type NewBookmark, addBookmarks, addLink, copyPagesKeepingLinks, readBookmarks, retarget, setPageLabels, topOf } from "./navigation";
 import { resolvePages } from "./pages";
 import { FontSource, ImagePageOptions, Layer, PageSize, PageSpec, PdfSource, Source, pageSize } from "./schemas";
 import { type Ctx, loadPdf, openPdf, readSource } from "./sources";
@@ -103,6 +105,26 @@ function op<N extends string, T extends z.ZodRawShape>(name: N, description: str
   return z.object({ op: z.literal(name), ...shape }).meta({ id: `${name[0].toUpperCase()}${name.slice(1)}Operation`, description });
 }
 
+/** A bookmark to add, by the page it opens. */
+type BookmarkInput = { title: string; page: number; open?: boolean; children?: BookmarkInput[] };
+const Bookmark: z.ZodType<BookmarkInput> = z
+  .object({
+    title: z.string().min(1).max(500),
+    page: z.number().int().describe("1-based page it opens; negatives count from the end."),
+    open: z.boolean().optional().describe("Show its children when the document opens. Default: collapsed."),
+    get children() {
+      return z.array(Bookmark).max(1000).optional().describe("Bookmarks nested under this one.");
+    },
+  })
+  .meta({ id: "Bookmark", description: "A bookmark in the viewer's outline panel: a title that opens a page." });
+
+/** http(s) and mailto only: a link must not run a script or open a local file. */
+const LinkUrl = z
+  .url({ protocol: /^(https?|mailto)$/ })
+  .max(2000)
+  .refine((u) => /^[\x21-\x7e]+$/.test(u), "Encode the address as ASCII (percent-encode other characters)")
+  .describe("An http, https or mailto address.");
+
 // ---------- operations ----------
 
 const variants = [
@@ -156,7 +178,7 @@ const variants = [
       .describe('"page" scales the paper, content and form fields together; "content" or "annotations" scale only those.'),
   }),
   op("translateContent", "Moves everything drawn on the page by (x, y) points.", { pages: pagesField, x: z.number(), y: z.number() }),
-  op("insertPdf", "Inserts pages from another PDF, or a PNG/JPEG image as a new page.", {
+  op("insertPdf", "Inserts pages from another PDF, or a PNG/JPEG image as a new page. Links between the inserted pages keep working.", {
     source: PdfSource.describe("The PDF or image to insert."),
     pages: PageSpec.optional().describe("PDFs only: which pages to insert. Default: all."),
     at,
@@ -385,6 +407,38 @@ const variants = [
   }),
   op("deleteXFA", "Removes XFA form data, leaving the regular form fields.", {}),
 
+  // navigation
+  op("addBookmarks", "Adds bookmarks (the outline panel viewers show), after the document's own or in place of them.", {
+    bookmarks: z.array(Bookmark).min(1).max(1000),
+    replace: z.boolean().default(false).describe("Remove the document's own bookmarks first."),
+  }),
+  op("addLink", "Makes an area of a page clickable: it opens a web address, or goes to another page.", {
+    page: z.number().int().describe("1-based page the link is on; negatives count from the end."),
+    x: z.number(),
+    y: z.number().describe("Bottom edge (bottom-left origin) or top edge (top-left origin)."),
+    origin: Origin,
+    width: z.number().positive(),
+    height: z.number().positive(),
+    url: LinkUrl.optional(),
+    toPage: z.number().int().optional().describe("1-based page to go to; negatives count from the end."),
+  }),
+  op("setPageLabels", 'Sets the page numbers viewers show, e.g. "i, ii, iii" for a cover section, then "1, 2, 3". Replaces any labels the document has.', {
+    ranges: z
+      .array(
+        z
+          .object({
+            from: z.number().int().positive().describe("1-based page this range starts at."),
+            style: z.enum(Object.keys(LABEL_STYLES) as [LabelStyle, ...LabelStyle[]]).default("decimal").describe('"decimal" 1, 2; "lowerRoman" i, ii; "upperRoman" I, II; "lowerLetters" a, b; "upperLetters" A, B; "none": the prefix alone.'),
+            prefix: z.string().max(100).optional().describe('Put before each number, e.g. "A-" gives A-1, A-2.'),
+            start: z.number().int().positive().default(1).describe("The first page's number."),
+          })
+          .meta({ id: "PageLabelRange", description: "Page labels from one page on, up to the next range." }),
+      )
+      .min(1)
+      .max(1000)
+      .describe("In page order. Pages before the first range are numbered 1, 2, …"),
+  }),
+
   // document
   op("setLayerVisibility", "Shows or hides layers (optional content groups). See /pdf/info for layer names.", {
     layers: z.array(Layer).min(1),
@@ -484,20 +538,45 @@ export const Operations = z.array(Operation).max(500).describe("Steps to run, in
 
 /**
  * Adds a PDF's pages (or some of them) or a PNG/JPEG image as a page, at
- * index `at` (default: the end). Used by merge and insertPdf.
+ * index `at` (default: the end). Used by merge and insertPdf. Returns the
+ * first page added, and the source's own bookmarks for the pages taken
+ * (each opening its page's first copy), for merge to nest under the source.
  */
 export async function addSource(
   doc: PDFDocument,
   bytes: Uint8Array,
   opts: { password?: string; preserveXFA?: boolean; pages?: z.infer<typeof PageSpec>; size: z.infer<typeof ImagePageOptions.size>; margin: number },
   at = doc.getPageCount(),
-) {
+): Promise<{ first: PDFPage; bookmarks: NewBookmark[] }> {
   if (imageKind(bytes)) {
     if (opts.pages !== undefined) throw badRequest('"pages" does not apply to an image');
-    return addImagePage(doc, bytes, opts.size === "image" ? "image" : pageSize(opts.size), opts.margin, at);
+    await addImagePage(doc, bytes, opts.size === "image" ? "image" : pageSize(opts.size), opts.margin, at);
+    return { first: doc.getPage(at), bookmarks: [] };
   }
   const src = await openPdf(bytes, opts.password, { preserveXFA: opts.preserveXFA });
-  for (const p of await doc.copyPages(src, resolvePages(opts.pages, src.getPageCount()))) doc.insertPage(at++, p);
+  const indices = resolvePages(opts.pages, src.getPageCount());
+  const copies = await copyPagesKeepingLinks(doc, src, indices);
+  copies.forEach((p, n) => doc.insertPage(at + n, p));
+  const copyOf = new Map<number, PDFPage>();
+  indices.forEach((i, n) => copyOf.has(i) || copyOf.set(i, copies[n]));
+  // A bookmark whose page wasn't taken is kept only for the children that were.
+  const keep = (list: ReturnType<typeof readBookmarks>["bookmarks"]): NewBookmark[] =>
+    list.flatMap((b) => {
+      const page = b.page === null ? undefined : copyOf.get(b.page);
+      const children = keep(b.children);
+      return page || children.length ? [{ title: b.title, target: page && topOf(page), children }] : [];
+    });
+  return { first: copies[0], bookmarks: keep(readBookmarks(src).bookmarks) };
+}
+
+/** Counts bookmarks, nested ones included. */
+function countBookmarks(list: { children?: unknown[] }[]): number {
+  return list.reduce((n, b) => n + 1 + countBookmarks((b.children ?? []) as { children?: unknown[] }[]), 0);
+}
+
+/** Refuses more bookmarks than one document may get. */
+export function checkBookmarkCount(list: { children?: unknown[] }[]) {
+  if (countBookmarks(list) > MAX_BOOKMARKS) throw badRequest(`More than ${MAX_BOOKMARKS} bookmarks`);
 }
 
 // ---------- helpers ----------
@@ -572,6 +651,8 @@ function freshContentStream(page: PDFPage) {
 export class Editor {
   private fonts = new Map<string, PDFFont>();
   private images = new Map<string, { image: PDFImage; orientation: number }>();
+  /** Pages this request removed (undefined) or replaced by a copy: bookmarks and links to them are fixed once the steps have run. */
+  private moved = new Map<PDFRef, PDFRef | undefined>();
 
   constructor(
     private ctx: Ctx,
@@ -587,6 +668,13 @@ export class Editor {
         throw e;
       }
     }
+    retarget(this.doc, this.moved);
+  }
+
+  /** Notes that `page` was removed (`to` undefined) or replaced by `to`, following earlier moves onto it. */
+  private move(page: PDFRef, to: PDFRef | undefined) {
+    for (const [from, now] of this.moved) if (now === page) this.moved.set(from, to);
+    this.moved.set(page, to);
   }
 
   private pages(spec: z.infer<typeof PageSpec> | undefined) {
@@ -674,21 +762,29 @@ export class Editor {
       case "removePages": {
         const idx = [...new Set(resolvePages(op.pages, doc.getPageCount()))].sort((a, b) => b - a);
         if (idx.length >= doc.getPageCount()) throw badRequest("Cannot remove every page");
-        for (const i of idx) doc.removePage(i);
+        for (const i of idx) {
+          this.move(doc.getPage(i).ref, undefined);
+          doc.removePage(i);
+        }
         break;
       }
       case "selectPages": {
         const idx = resolvePages(op.pages, doc.getPageCount());
         if (!idx.length) throw badRequest("No pages selected");
         // Copy so the same page may appear twice; this also drops unused pages.
-        const copies = await doc.copyPages(doc, idx);
+        const originals = doc.getPages();
+        const copies = await copyPagesKeepingLinks(doc, doc, idx, (i) => originals[i].ref);
         for (let i = doc.getPageCount() - 1; i >= 0; i--) doc.removePage(i);
         for (const p of copies) doc.addPage(p);
+        // Each page kept goes to its first copy; the others are gone.
+        const firstCopy = new Map<number, PDFRef>();
+        idx.forEach((i, n) => firstCopy.has(i) || firstCopy.set(i, copies[n].ref));
+        originals.forEach((p, i) => this.move(p.ref, firstCopy.get(i)));
         break;
       }
       case "duplicatePage": {
         const [i] = resolvePages([op.page], doc.getPageCount());
-        const [copy] = await doc.copyPages(doc, [i]);
+        const [copy] = await copyPagesKeepingLinks(doc, doc, [i], (t) => doc.getPage(t).ref);
         doc.insertPage(Math.min((op.at ?? i + 2) - 1, doc.getPageCount()), copy);
         break;
       }
@@ -742,6 +838,35 @@ export class Editor {
       case "insertPdf": {
         const at = op.at === undefined ? doc.getPageCount() : Math.min(op.at - 1, doc.getPageCount());
         await addSource(doc, await readSource(this.ctx, op.source), { ...op, password: op.source.password, preserveXFA: op.source.preserveXFA }, at);
+        break;
+      }
+
+      // ----- navigation -----
+      case "addBookmarks": {
+        checkBookmarkCount(op.bookmarks);
+        const toNew = (list: BookmarkInput[]): NewBookmark[] => list.map((b) => ({ title: b.title, target: topOf(this.page(b.page)), open: b.open, children: toNew(b.children ?? []) }));
+        addBookmarks(doc, toNew(op.bookmarks), op.replace);
+        break;
+      }
+      case "addLink": {
+        if ((op.url === undefined) === (op.toPage === undefined)) throw badRequest('Give exactly one of "url" or "toPage"');
+        const page = this.page(op.page);
+        const area = { x: op.x, y: flipY(page, op.origin, op.y, op.height), width: op.width, height: op.height };
+        addLink(doc, page, area, op.url !== undefined ? { url: op.url } : { target: topOf(this.page(op.toPage as number)) });
+        break;
+      }
+      case "setPageLabels": {
+        const count = doc.getPageCount();
+        let previous = 0;
+        for (const r of op.ranges) {
+          if (r.from <= previous) throw badRequest("ranges must be in page order, each starting after the one before");
+          if (r.from > count) throw badRequest(`Range from page ${r.from}, but the document has ${count} pages`);
+          previous = r.from;
+        }
+        // Pages before the first range keep plain numbers, as viewers show without labels.
+        const ranges = op.ranges.map((r) => ({ ...r, from: r.from - 1 }));
+        if (ranges[0].from > 0) ranges.unshift({ from: 0, style: "decimal", start: 1, prefix: undefined });
+        setPageLabels(doc, ranges);
         break;
       }
 

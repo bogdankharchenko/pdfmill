@@ -113,6 +113,7 @@ export const MergeSource = withShorthand(
   sourceObject("MergeSourceObject", "A PDF (optionally only some pages) or a PNG/JPEG image, which becomes one page.", {
     ...pdfOptions,
     pages: PageSpec.optional().describe("PDFs only: which pages to take, in this order."),
+    title: z.string().min(1).max(500).optional().describe('Its bookmark title, with "bookmarks": true. Default: the file name.'),
     ...ImagePageOptions,
   }),
   "MergeSource",

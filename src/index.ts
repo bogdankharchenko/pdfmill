@@ -7,7 +7,8 @@ import type { Env } from "./env";
 import { HttpError, badRequest } from "./errors";
 import { documentInfo, documentScripts, extractText, joinText, lockedInfo } from "./inspect";
 import { openApiDocument } from "./openapi";
-import { Editor, Operation, addSource, checkText, embedFontSpec } from "./operations";
+import { Editor, Operation, addSource, checkBookmarkCount, checkText, embedFontSpec } from "./operations";
+import { type NewBookmark, addBookmarks, copyPagesKeepingLinks, topOf } from "./navigation";
 import { resolvePages } from "./pages";
 import type { ExtractResponse, ImagesResponse, MeasureResponse, PdfResult, SplitResponse } from "./replies";
 import { CreateRequest, EditRequest, ExtractRequest, ImagesRequest, InfoRequest, MeasureRequest, MergeRequest, ScriptsRequest, SplitRequest, TextRequest } from "./requests";
@@ -15,7 +16,7 @@ import { type Output, type PutTarget, R2Key, pageSize } from "./schemas";
 import { signedUrl, timingSafeEqual, verifySignature } from "./signing";
 import { imageKind } from "./images";
 import { type PdfImageEntry, decodable, decodeLimit, imageFile, inventory } from "./pdfImages";
-import { type Ctx, type Upload, assignRefs, findUpload, loadPdf, looksLikePdf, openPdf, readAhead, readSource } from "./sources";
+import { type Ctx, type Upload, assignRefs, findUpload, loadPdf, looksLikePdf, openPdf, readAhead, readSource, sourceTitle } from "./sources";
 
 type App = { Bindings: Env };
 type C = Context<App>;
@@ -560,9 +561,11 @@ app.post("/pdf/merge", async (c) => {
   const ctx = ctxOf(c, uploads);
   const read = readAhead(req.sources, (src) => readSource(ctx, src));
   const doc = await PDFDocument.create();
+  const bookmarks: NewBookmark[] = [];
   for (const [i, src] of req.sources.entries()) {
     try {
-      await addSource(doc, await read(i), src);
+      const added = await addSource(doc, await read(i), src);
+      if (req.bookmarks) bookmarks.push({ title: sourceTitle(src, i, ctx), target: topOf(added.first), children: added.bookmarks });
     } catch (e) {
       if (e instanceof HttpError) {
         e.message = `sources[${i}]: ${e.message}`;
@@ -570,6 +573,10 @@ app.post("/pdf/merge", async (c) => {
       }
       throw new HttpError(422, `sources[${i}]: ${(e as Error).message}`);
     }
+  }
+  if (bookmarks.length) {
+    checkBookmarkCount(bookmarks);
+    addBookmarks(doc, bookmarks, false);
   }
   await runOps(c, doc, uploads, req.operations);
   return sendPdf(c, doc, req.output);
@@ -590,7 +597,7 @@ app.post("/pdf/split", async (c) => {
   for (const [n, idx] of groups.entries()) {
     if (!idx.length) throw badRequest(`ranges[${n}] selects no pages`);
     const part = await PDFDocument.create();
-    for (const p of await part.copyPages(src, idx)) part.addPage(p);
+    for (const p of await copyPagesKeepingLinks(part, src, idx)) part.addPage(p);
     const bytes = await part.save();
     const key = R2Key.parse(`${prefix}part-${String(n + 1).padStart(3, "0")}.pdf`);
     await c.env.PDF_BUCKET.put(key, bytes, { httpMetadata: { contentType: "application/pdf" } });

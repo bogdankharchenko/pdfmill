@@ -12,7 +12,7 @@ A Cloudflare Worker that edits PDFs with [`@cantoo/pdf-lib`](https://www.npmjs.c
 
 | Task | How |
 | --- | --- |
-| **Stitch** PDFs together, whole or chosen pages | `POST /pdf/merge` with `sources` (each may take `pages`) |
+| **Stitch** PDFs together, whole or chosen pages | `POST /pdf/merge` with `sources` (each may take `pages`); `bookmarks: true` adds one bookmark per source |
 | Turn **photos/scans (JPG, PNG)** into PDF pages, or mix them with PDFs | `POST /pdf/merge` — images become pages, fitted to A4/Letter/any size, upright per EXIF |
 | **Split** a PDF into parts (every N pages, or ranges) | `POST /pdf/split` |
 | **Extract**, **reorder**, **reverse** or **repeat** pages | `selectPages` |
@@ -36,6 +36,9 @@ A Cloudflare Worker that edits PDFs with [`@cantoo/pdf-lib`](https://www.npmjs.c
 | **Attach**, **extract** or **remove** files inside the PDF (CSV, XML, …) | `attachFile`, `POST /pdf/extract`, `detachFile` |
 | **Extract images** and **vector graphics** (as SVG) from pages | `POST /pdf/extract` |
 | **List the pictures** in a PDF with previews, then pull the ones you want as JPEG | `POST /pdf/images` |
+| Add **bookmarks** (the outline panel), nested | `addBookmarks` |
+| Add **links**: an area that opens a web page or goes to another page | `addLink` |
+| Set the **page numbers viewers show** ("i, ii, iii", then "1, 2, 3", or "A-1") | `setPageLabels` |
 | Show or hide **layers** (optional content) | `setLayerVisibility` |
 | Control how viewers **open** the PDF (layout, full screen, title bar, print dialog defaults) | `setViewerPreferences` |
 | Make **PDF/A** archive files (1B–3U) | `convertToPDFA` |
@@ -43,7 +46,7 @@ A Cloudflare Worker that edits PDFs with [`@cantoo/pdf-lib`](https://www.npmjs.c
 | **Edit signed PDFs** without breaking signatures (append-only save) | `POST /pdf/edit` with `incremental: true` |
 | **Measure text** (width, wrapping, size to fit) before laying it out | `POST /text/measure` |
 | **Create** a PDF from scratch | `POST /pdf/create` plus drawing steps |
-| **Read** page count, sizes, boxes, metadata, form fields, layers, viewer settings, attachments, PDF/A level | `POST /pdf/info` |
+| **Read** page count, sizes, boxes, page labels, links, comments, bookmarks, metadata, form fields, layers, viewer settings, attachments, PDF/A level | `POST /pdf/info` |
 | **Extract text** (per page, optionally with positions and fonts) | `POST /pdf/text` |
 | **Chain** calls: feed one result into the next | pass the returned `key` or `url` as a source |
 | Get the result as a **link**, the **raw PDF**, or **base64** | JSON by default; `Accept: application/pdf` for the bytes; `output.store: false` for base64 |
@@ -208,7 +211,7 @@ Download a stored result with `GET /files/<key>` (with the key) or its signed `u
 | `POST /pdf/scripts` | `{ source }` | Document, form field, page and XFA JavaScript |
 | `POST /pdf/create` | `{ size? ("A4"), pageCount? (1, max 1000), operations?, output? }` | New PDF |
 | `POST /pdf/edit` | `{ source, operations, incremental? (false), output? }` | Run operations on a PDF |
-| `POST /pdf/merge` | `{ sources (max 200), operations?, output? }` | Join PDFs and images, then run operations |
+| `POST /pdf/merge` | `{ sources (max 200), bookmarks?, operations?, output? }` | Join PDFs and images, then run operations |
 | `POST /pdf/split` | `{ source, ranges? \| every? (1), prefix?, linkTtl? }` | One R2 file per part |
 | `POST /text/measure` | `{ text, font? ("Helvetica"), size? (12), maxWidth?, wordBreaks?, lineHeight?, fitHeight? }` | Text width, height, wrapped lines |
 
@@ -224,8 +227,13 @@ Download a stored result with `GET /files/<key>` (with the key) or its signed `u
                 "creator": null, "producer": "…", "language": null,
                 "creationDate": "…", "modificationDate": "…",
                 "copyright": "© 2026 Acme", "copyrightUrl": null, "custom": { "MadeFor": "Client X" } },
-  "pages": [{ "page": 1, "width": 612, "height": 792, "rotation": 0,
-              "boxes": { "mediaBox": { "x": 0, "y": 0, "width": 612, "height": 792 }, "cropBox": {…}, "bleedBox": {…}, "trimBox": {…}, "artBox": {…} } }],
+  "pages": [{ "page": 1, "width": 612, "height": 792, "rotation": 0, "label": "i",
+              "boxes": { "mediaBox": { "x": 0, "y": 0, "width": 612, "height": 792 }, "cropBox": {…}, "bleedBox": {…}, "trimBox": {…}, "artBox": {…} },
+              "links": [{ "x": 50, "y": 662, "width": 200, "height": 30, "url": "https://example.com/tour" },
+                        { "x": 50, "y": 562, "width": 200, "height": 30, "page": 3 }],
+              "annotations": [{ "type": "Text", "x": 100, "y": 100, "width": 20, "height": 20, "contents": "Check the roof" }] }],
+  "bookmarks": [{ "title": "Lease", "page": 3, "children": [{ "title": "Signatures", "page": 5, "children": [] }] }],
+  "bookmarksTruncated": false, "annotationsOmitted": 0,
   "form": {
     "hasXFA": false,
     "fields": [
@@ -240,6 +248,8 @@ Download a stored result with `GET /files/<key>` (with the key) or its signed `u
 ```
 
 Field types: `text`, `checkbox`, `dropdown`, `optionList`, `radio`, `button`, `signature`. Signature fields are listed but can't be filled or signed.
+
+`label` is the page number viewers show (null when the document sets none). A link has `url`, or `page`: the page it goes to, or null when that page isn't in the document. `annotations` lists comments, highlights, stamps and other markup; form fields are in `form`. Up to 10,000 bookmarks and 20,000 links and annotations are listed; `bookmarksTruncated` and `annotationsOmitted` say what wasn't.
 
 A locked PDF sent without its password returns only `{ "pageCount", "encrypted": true, "needsPassword": true, "pages" }`.
 
@@ -383,6 +393,18 @@ Values: text fields take a string; checkboxes `true`/`false`; dropdowns and opti
 | `deleteXFA` | — removes XFA data, leaving the regular form fields |
 
 XFA support targets static government/tax forms; dynamic XFA isn't regenerated.
+
+### Navigation
+
+| op | Fields (defaults) | Notes |
+| --- | --- | --- |
+| `addBookmarks` | `bookmarks: [{ title, page, open (false), children }]`, `replace` (false) | Added after the document's own bookmarks unless `replace`; `page` may be negative (from the end) |
+| `addLink` | `page`, `x`, `y`, `width`, `height`, `origin`, and one of `url` (http, https or mailto) or `toPage` | The same rectangle `drawRectangle` draws with those numbers |
+| `setPageLabels` | `ranges: [{ from, style (decimal), prefix, start (1) }]` | Styles: `decimal`, `lowerRoman`, `upperRoman`, `lowerLetters`, `upperLetters`, `none` (prefix only). Pages before the first range are numbered 1, 2, … |
+
+`merge` with `"bookmarks": true` adds a bookmark for each source, opening its first page, with the source's own bookmarks nested under it. Give a source a `title`, or it's named after its file (an upload's name, an R2 key's or URL's last path segment, never a URL's query), else `"Document n"`.
+
+Links and bookmarks follow their pages. Pages copied by `merge`, `insertPdf`, `split`, `selectPages` or `duplicatePage` keep their links to each other, and a link to a page that wasn't copied is removed rather than left going nowhere. After `removePages` or `selectPages`, links to removed pages are removed, and their bookmarks stay (with their children) but open no page.
 
 ### Document
 

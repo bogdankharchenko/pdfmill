@@ -63,6 +63,13 @@ describe("listing the pictures of a hostile PDF", () => {
     await expectSmall(await pdf([["q Q\n".repeat(2_097_000)]]));
   });
 
+  it("stays small for 16 MB of drawing instructions in a 17 KB file", async () => {
+    // The reported case: parsed into a list it took 751 MB. Past the 8 MB a stream may decode to, so refused early.
+    const bytes = await pdf([["q Q ".repeat(4 * 1024 * 1024)]]);
+    expect(bytes.length).toBeLessThan(20_000);
+    await expectSmall(bytes);
+  });
+
   it("stays small, and keeps nothing, for thousands of made-up names", async () => {
     // 9,999 different 100-character names on each of 7 pages: kept for good in
     // pdf-lib's name pool they took about 300 MB, 205 MB of it never freed.

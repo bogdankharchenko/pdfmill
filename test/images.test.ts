@@ -340,6 +340,26 @@ describe("/pdf/images with hostile PDFs", () => {
     expect(res.images.map((i) => i.id)).toEqual([photo.ref.objectNumber]);
   });
 
+  it("steps over a stray `)`, `]`, `>` or `}`, where pdf-lib's parser stopped moving and filled memory", async () => {
+    const doc = await PDFDocument.create();
+    const photo = await doc.embedJpg(fixture("TEST_PHOTO"));
+    const page = doc.addPage([612, 792]);
+    const name = page.node.newXObject("Img", photo.ref);
+    page.node.addContentStream(doc.context.register(doc.context.flateStream(`q ) ] > } Q\nq 100 0 0 100 0 0 cm ${name} Do Q`)));
+    const res = await images({ source: { base64: b64(await doc.save()) } });
+    expect(res.images.map((i) => i.id)).toEqual([photo.ref.objectNumber]);
+  });
+
+  it("reads past an inline image whose dictionary holds an array, where pdf-lib's parser looped for good", async () => {
+    const doc = await PDFDocument.create();
+    const photo = await doc.embedJpg(fixture("TEST_PHOTO"));
+    const page = doc.addPage([612, 792]);
+    const name = page.node.newXObject("Img", photo.ref);
+    page.node.addContentStream(doc.context.register(doc.context.flateStream(`q BI /W 1 /H 1 /CS /G /BPC 8 /D [1 0] ID \x7f EI Q\nq 100 0 0 100 0 0 cm ${name} Do Q`)));
+    const res = await images({ source: { base64: b64(await doc.save()) } });
+    expect(res.images.map((i) => i.id)).toEqual([photo.ref.objectNumber]);
+  });
+
   it("refuses a picture whose data inflates past its size", async () => {
     const doc = await PDFDocument.create();
     doc.addPage([612, 792]);

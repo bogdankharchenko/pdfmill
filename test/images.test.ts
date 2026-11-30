@@ -299,6 +299,56 @@ describe("/pdf/images with hostile PDFs", () => {
     expect(await listed(["ASCIIHexDecode", "ASCIIHexDecode"], "NAME Do")).toBe(0);
   });
 
+  it("does not read drawing instructions compressed twice", async () => {
+    // Building the second decoder inflates the first one's whole first block before any limit is on.
+    const listed = async (filters: string[]) => {
+      const doc = await PDFDocument.create();
+      const photo = await doc.embedJpg(fixture("TEST_PHOTO"));
+      const page = doc.addPage([612, 792]);
+      const name = page.node.newXObject("Img", photo.ref);
+      let data = new TextEncoder().encode(`${name} Do`);
+      for (const _ of filters) data = doc.context.flateStream(data).getContents();
+      page.node.addContentStream(doc.context.register(doc.context.stream(data, { Filter: filters })));
+      return (await images({ source: { base64: b64(await doc.save()) } })).images.length;
+    };
+    expect(await listed(["FlateDecode"])).toBe(1);
+    expect(await listed(["FlateDecode", "FlateDecode"])).toBe(0);
+  });
+
+  it("gives up when thousands of forms each draw a form full of pictures", async () => {
+    // Each form remembers what it reaches: copied into 1,100 forms, 1,000 ids make 1.1 million.
+    const doc = await PDFDocument.create();
+    const pictures: Record<string, PDFRef> = {};
+    for (let i = 0; i < 1_000; i++) {
+      pictures[`I${i}`] = doc.context.register(doc.context.stream(new Uint8Array(4), { Type: "XObject", Subtype: "Image", Width: 2, Height: 2, ColorSpace: "DeviceGray", BitsPerComponent: 8 }));
+    }
+    const page = doc.addPage([612, 792]);
+    const shared = doc.context.nextRef();
+    form(doc, shared, pictures);
+    // The forms have no resources of their own, so they find F in the page's.
+    const xobjects: Record<string, PDFRef> = { F: shared };
+    for (let g = 0; g < 1_100; g++) xobjects[`G${g}`] = doc.context.register(doc.context.stream("/F Do", { Type: "XObject", Subtype: "Form", BBox: [0, 0, 1, 1] }));
+    page.node.set(PDFName.of("Resources"), doc.context.obj({ XObject: xobjects }));
+    page.node.addContentStream(doc.context.register(doc.context.flateStream(Array.from({ length: 1_100 }, (_, g) => `/G${g} Do`).join("\n"))));
+    const res = await call("/pdf/images", { method: "POST", headers: { "content-type": "application/pdf" }, body: await doc.save() });
+    expect(res.status).toBe(422);
+    expect((await res.json<{ error: string }>()).error).toContain("too many");
+  });
+
+  it("lets a long document draw more, page by page", async () => {
+    // 250 pages each drawing 1,000 names: 250,000 draws, past the 200,000 a single page may make.
+    const doc = await PDFDocument.create();
+    const photo = await doc.embedJpg(fixture("TEST_PHOTO"));
+    const content = doc.context.register(doc.context.flateStream(`${Array.from({ length: 999 }, (_, i) => `/N${i} Do`).join("\n")}\n/Img Do`));
+    for (let p = 0; p < 250; p++) {
+      const page = doc.addPage([612, 792]);
+      page.node.set(PDFName.of("Resources"), doc.context.obj({ XObject: { Img: photo.ref } }));
+      page.node.set(PDFName.of("Contents"), content);
+    }
+    const res = await images({ source: { base64: b64(await doc.save()) }, maxPages: 250 });
+    expect(res.images.map((i) => [i.id, i.pages.length])).toEqual([[photo.ref.objectNumber, 250]]);
+  });
+
   it("reads a background drawn on every page of a 40-page memo once", async () => {
     // A 2 MB background on 40 pages: 80 MB if read once a page, past the 64 MB a request reads.
     const doc = await PDFDocument.create();

@@ -33,12 +33,16 @@ export const MAX_DECODE_PIXELS = 2_000_000;
 export const MAX_DECODE_BYTES = 8 * 1024 * 1024;
 /** The most bytes one page's or form's drawing instructions may decode to; past it that stream is not read. */
 const MAX_CONTENT_BYTES = 8 * 1024 * 1024;
-/** Drawing instructions decoded in one request, over every page and form read once each. */
+/** Drawing instructions decoded in one request, over every page and form read once each; each page read adds CONTENT_BYTES_PER_PAGE. */
 const MAX_TOTAL_CONTENT_BYTES = 64 * 1024 * 1024;
+const CONTENT_BYTES_PER_PAGE = 128 * 1024;
 /** Different names one stream may draw (`/Name Do`); a page or form past it is not a flyer. */
 const MAX_NAMES_PER_STREAM = 10_000;
-/** Pictures and forms looked up by name in one request, over every page and form. */
+/** Pictures and forms looked up by name in one request, over every page and form; each page read adds DRAWS_PER_PAGE. */
 const MAX_DRAWS = 200_000;
+const DRAWS_PER_PAGE = 1_000;
+/** Picture ids copied from what forms reach, in one request: a form drawn by many forms is copied into each. */
+const MAX_ID_COPIES = 1_000_000;
 /** Different names kept in one request, over every page and form read. */
 const MAX_NAMES = 20_000;
 /** Names kept in one request, counting each time a stream draws one (each stream's list is kept). */
@@ -79,9 +83,10 @@ export interface Inventory {
  * hold millions of them). Each stream is read once per request, however
  * many pages draw it, and what a form draws is remembered, so a background
  * repeated on every page costs one read. A stream decodes to at most
- * MAX_CONTENT_BYTES, and decoding counts toward MAX_TOTAL_CONTENT_BYTES even
- * when it fails. Past that, MAX_NAMES_PER_STREAM, MAX_NAMES, MAX_NAME_REFS or
- * MAX_DRAWS the request answers 422.
+ * MAX_CONTENT_BYTES, and decoding counts toward the request's total even
+ * when it fails. Past that total, MAX_NAMES_PER_STREAM, MAX_NAMES,
+ * MAX_NAME_REFS, the draws or MAX_ID_COPIES the request answers 422; the
+ * total and the draws grow with the pages read.
  */
 export function inventory(doc: PDFDocument, pageIndices: number[]): Inventory {
   const pages = doc.getPages();
@@ -91,6 +96,13 @@ export function inventory(doc: PDFDocument, pageIndices: number[]): Inventory {
   const overflowIds = new Set<number>();
   let contentBytes = 0;
   let draws = 0;
+  let idCopies = 0;
+  const maxContentBytes = MAX_TOTAL_CONTENT_BYTES + CONTENT_BYTES_PER_PAGE * pageIndices.length;
+  const maxDraws = MAX_DRAWS + DRAWS_PER_PAGE * pageIndices.length;
+  const copied = (count: number) => {
+    idCopies += count;
+    if (idCopies > MAX_ID_COPIES) throw new HttpError(422, "The PDF's forms draw too many pictures to read; ask for fewer pages");
+  };
   const resourceIds = new Map<PDFDict, number>();
   const resourceId = (dict: PDFDict | undefined): number => {
     if (!dict) return 0;
@@ -129,7 +141,7 @@ export function inventory(doc: PDFDocument, pageIndices: number[]): Inventory {
     }
     // A stream that failed partway still cost its decoding, so it counts too.
     contentBytes += spent;
-    if (contentBytes > MAX_TOTAL_CONTENT_BYTES) throw new HttpError(422, "The PDF's pages hold too many drawing instructions to read");
+    if (contentBytes > maxContentBytes) throw new HttpError(422, "The PDF's pages hold too many drawing instructions to read; ask for fewer pages");
     if (scan) {
       nameRefs += scan.names.length + 1;
       if (nameRefs > MAX_NAME_REFS) throw tooManyNamesInAll();
@@ -185,7 +197,7 @@ export function inventory(doc: PDFDocument, pageIndices: number[]): Inventory {
     const xobjects = xobjectsOf(resources);
     if (!xobjects) return { ids, whole };
     for (const name of names) {
-      if (++draws > MAX_DRAWS) throw new HttpError(422, `The PDF draws more than ${MAX_DRAWS} pictures and forms; too many to read`);
+      if (++draws > maxDraws) throw new HttpError(422, `The PDF draws more than ${maxDraws} pictures and forms; too many to read, ask for fewer pages`);
       const raw = xobjects.get(name);
       const ref = raw instanceof PDFRef ? raw : undefined;
       const obj = ref ? doc.context.lookup(ref) : raw;
@@ -219,6 +231,7 @@ export function inventory(doc: PDFDocument, pageIndices: number[]): Inventory {
         const key = `${ref ? ref.toString() : `direct${resourceId(obj.dict)}`}@${resourceId(formResources)}`;
         const known = reached.get(key);
         if (known) {
+          copied(known.length);
           for (const id of known) ids.add(id);
           continue;
         }
@@ -232,6 +245,7 @@ export function inventory(doc: PDFDocument, pageIndices: number[]): Inventory {
         const inner = namesIn([obj]);
         if (!inner) continue;
         const found = reach(inner, formResources, depth + 1, page);
+        copied(found.ids.size * (found.whole ? 2 : 1));
         if (found.whole) reached.set(key, [...found.ids]);
         else whole = false;
         for (const id of found.ids) ids.add(id);
@@ -706,10 +720,12 @@ interface Decoder {
  * A stream's decoded bytes, refusing to decode past `cap` bytes: a small
  * compressed stream can inflate to gigabytes. Every decoder grows its buffer
  * through ensureBuffer before writing, so a limit there stops it at once,
- * whatever the filters. The decoders further down the chain share one
- * budget of 3 × cap (hex and ASCII85 take more bytes than they give), so
- * stacking filters can't multiply it; `spent` hears what was asked for in
- * all, whether the decode worked or not.
+ * whatever the filters. The whole chain shares one budget of 4 × cap (hex
+ * and ASCII85 take more bytes than they give), so stacking filters can't
+ * multiply it. Limits go on after pdf-lib builds the chain, and building a
+ * Flate decoder reads from the one under it, so at most one filter in a
+ * chain may decompress. `spent` hears what was asked for in all, whether the
+ * decode worked or not.
  */
 function streamBytes(stream: PDFStream, cap: number, spent?: (bytes: number) => void): Uint8Array {
   if (!(stream instanceof PDFRawStream)) {
@@ -718,11 +734,14 @@ function streamBytes(stream: PDFStream, cap: number, spent?: (bytes: number) => 
     if (bytes.length > cap) throw new Error(`decodes to more than ${cap} bytes`);
     return bytes;
   }
-  // Two text filters in a row only make a stream bigger; no PDF writer does that.
-  if (filterNames(stream.dict).filter((f) => ASCII_FILTERS.has(f)).length > 1) throw new Error("stacks text filters");
+  // Two text filters in a row only make a stream bigger, and a decompressing
+  // filter under another one would inflate unbounded while the chain is built.
+  const filters = filterNames(stream.dict);
+  if (filters.filter((f) => ASCII_FILTERS.has(f)).length > 1) throw new Error("stacks text filters");
+  if (filters.filter((f) => !ASCII_FILTERS.has(f)).length > 1) throw new Error("stacks decompressing filters");
   const top = decodePDFRawStream(stream) as unknown as Decoder;
   // What every decoder in the chain has asked for so far: the one we read
-  // gives at most `cap`, and those under it share one budget of 3 × cap.
+  // gives at most `cap`, and the whole chain at most 4 × cap.
   const sizes = new Map<Decoder, number>();
   let total = 0;
   let link: unknown = top;

@@ -259,6 +259,46 @@ describe("/pdf/images with hostile PDFs", () => {
     expect((await res.json<{ error: string }>()).error).toContain("too many");
   });
 
+  it("gives up when stream after stream draws the same names", async () => {
+    // 21 streams of the same 10,000 names: under each stream's limit, but every list is kept.
+    const doc = await PDFDocument.create();
+    const photo = await doc.embedJpg(fixture("TEST_PHOTO"));
+    const page = doc.addPage([612, 792]);
+    page.node.newXObject("Img", photo.ref);
+    const deflated = doc.context.flateStream(Array.from({ length: 10_000 }, (_, i) => `/N${i} Do\n`).join("")).getContents();
+    for (let s = 0; s < 21; s++) page.node.addContentStream(doc.context.register(doc.context.stream(deflated, { Filter: "FlateDecode" })));
+    const res = await call("/pdf/images", { method: "POST", headers: { "content-type": "application/pdf" }, body: await doc.save() });
+    expect(res.status).toBe(422);
+    expect((await res.json<{ error: string }>()).error).toContain("too many");
+  });
+
+  it("counts drawing instructions that decode past the limit toward the request's total", async () => {
+    // Each stream inflates 9 MB of spaces before it's refused: ten of them cost 80 MB of work.
+    const doc = await PDFDocument.create();
+    const page = doc.addPage([612, 792]);
+    const deflated = doc.context.flateStream(" ".repeat(9 * 1024 * 1024)).getContents();
+    for (let s = 0; s < 10; s++) page.node.addContentStream(doc.context.register(doc.context.stream(deflated, { Filter: "FlateDecode" })));
+    const res = await post("/pdf/images", { source: { base64: b64(await doc.save()) } });
+    expect(res.status).toBe(422);
+    expect((await res.json<{ error: string }>()).error).toContain("too many drawing instructions");
+  });
+
+  it("does not read drawing instructions behind two text filters", async () => {
+    // Each hex layer may triple a stream's size; stacked, they'd multiply what one stream can decode to.
+    const hex = (text: string) => `${[...new TextEncoder().encode(text)].map((b) => b.toString(16).padStart(2, "0")).join(" ")}>`;
+    const listed = async (filters: string[], data: string) => {
+      const doc = await PDFDocument.create();
+      const photo = await doc.embedJpg(fixture("TEST_PHOTO"));
+      const page = doc.addPage([612, 792]);
+      const name = page.node.newXObject("Img", photo.ref);
+      const ops = data.replace("NAME", name.toString());
+      page.node.addContentStream(doc.context.register(doc.context.stream(filters.length === 2 ? hex(hex(ops)) : hex(ops), { Filter: filters })));
+      return (await images({ source: { base64: b64(await doc.save()) } })).images.length;
+    };
+    expect(await listed(["ASCIIHexDecode"], "NAME Do")).toBe(1);
+    expect(await listed(["ASCIIHexDecode", "ASCIIHexDecode"], "NAME Do")).toBe(0);
+  });
+
   it("reads a background drawn on every page of a 40-page memo once", async () => {
     // A 2 MB background on 40 pages: 80 MB if read once a page, past the 64 MB a request reads.
     const doc = await PDFDocument.create();

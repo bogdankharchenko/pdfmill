@@ -39,6 +39,10 @@ const MAX_TOTAL_CONTENT_BYTES = 64 * 1024 * 1024;
 const MAX_NAMES_PER_STREAM = 10_000;
 /** Pictures and forms looked up by name in one request, over every page and form. */
 const MAX_DRAWS = 200_000;
+/** Different names kept in one request, over every page and form read. */
+const MAX_NAMES = 20_000;
+/** Names kept in one request, counting each time a stream draws one (each stream's list is kept). */
+const MAX_NAME_REFS = 200_000;
 
 /** One picture, listed once on the first page that draws it. */
 export interface PdfImageEntry {
@@ -75,7 +79,8 @@ export interface Inventory {
  * hold millions of them). Each stream is read once per request, however
  * many pages draw it, and what a form draws is remembered, so a background
  * repeated on every page costs one read. A stream decodes to at most
- * MAX_CONTENT_BYTES; past MAX_TOTAL_CONTENT_BYTES, MAX_NAMES_PER_STREAM or
+ * MAX_CONTENT_BYTES, and decoding counts toward MAX_TOTAL_CONTENT_BYTES even
+ * when it fails. Past that, MAX_NAMES_PER_STREAM, MAX_NAMES, MAX_NAME_REFS or
  * MAX_DRAWS the request answers 422.
  */
 export function inventory(doc: PDFDocument, pageIndices: number[]): Inventory {
@@ -98,17 +103,38 @@ export function inventory(doc: PDFDocument, pageIndices: number[]): Inventory {
   };
   /** What each stream draws, scanned once a request; undefined when it can't be read or is too large to. */
   const scanned = new Map<PDFStream, StreamScan | undefined>();
+  /** Every name kept, once: the same name in many streams is one string. */
+  const pool = new Map<string, string>();
+  let nameRefs = 0;
+  const keep = (name: string): string => {
+    const kept = pool.get(name);
+    if (kept !== undefined) return kept;
+    if (pool.size >= MAX_NAMES) throw tooManyNamesInAll();
+    pool.set(name, name);
+    return name;
+  };
   const scanOf = (stream: PDFStream): StreamScan | undefined => {
     if (scanned.has(stream)) return scanned.get(stream);
     let scan: StreamScan | undefined;
+    let spent = 0;
     try {
-      const bytes = streamBytes(stream, MAX_CONTENT_BYTES);
-      contentBytes += bytes.length;
-      if (contentBytes > MAX_TOTAL_CONTENT_BYTES) throw new HttpError(422, "The PDF's pages hold too many drawing instructions to read");
-      scan = scanDraws(bytes);
+      scan = scanDraws(
+        streamBytes(stream, MAX_CONTENT_BYTES, (bytes) => {
+          spent = bytes;
+        }),
+      );
     } catch (e) {
       if (e instanceof HttpError) throw e;
       scan = undefined;
+    }
+    // A stream that failed partway still cost its decoding, so it counts too.
+    contentBytes += spent;
+    if (contentBytes > MAX_TOTAL_CONTENT_BYTES) throw new HttpError(422, "The PDF's pages hold too many drawing instructions to read");
+    if (scan) {
+      nameRefs += scan.names.length + 1;
+      if (nameRefs > MAX_NAME_REFS) throw tooManyNamesInAll();
+      scan.names = scan.names.map(keep);
+      if (scan.endName !== undefined) scan.endName = keep(scan.endName);
     }
     scanned.set(stream, scan);
     return scan;
@@ -258,6 +284,7 @@ const DELIM = new Uint8Array(256);
 for (const ch of "()<>[]{}/%") DELIM[ch.charCodeAt(0)] = 1;
 const isRegular = (b: number) => !WHITE[b] && !DELIM[b];
 
+const tooManyNamesInAll = () => new HttpError(422, "The PDF draws too many different pictures and forms to read");
 const tooManyNames = () => new HttpError(422, `The PDF draws more than ${MAX_NAMES_PER_STREAM} different pictures and forms on one page or form; too many to read`);
 
 /**
@@ -679,34 +706,52 @@ interface Decoder {
  * A stream's decoded bytes, refusing to decode past `cap` bytes: a small
  * compressed stream can inflate to gigabytes. Every decoder grows its buffer
  * through ensureBuffer before writing, so a limit there stops it at once,
- * whatever the filters. A decoder further down the chain may hold more than
- * the one reading it (hex and ASCII85 take more bytes than they give).
+ * whatever the filters. The decoders further down the chain share one
+ * budget of 3 × cap (hex and ASCII85 take more bytes than they give), so
+ * stacking filters can't multiply it; `spent` hears what was asked for in
+ * all, whether the decode worked or not.
  */
-function streamBytes(stream: PDFStream, cap: number): Uint8Array {
+function streamBytes(stream: PDFStream, cap: number, spent?: (bytes: number) => void): Uint8Array {
   if (!(stream instanceof PDFRawStream)) {
     const bytes = stream.getContents();
+    spent?.(bytes.length);
     if (bytes.length > cap) throw new Error(`decodes to more than ${cap} bytes`);
     return bytes;
   }
+  // Two text filters in a row only make a stream bigger; no PDF writer does that.
+  if (filterNames(stream.dict).filter((f) => ASCII_FILTERS.has(f)).length > 1) throw new Error("stacks text filters");
   const top = decodePDFRawStream(stream) as unknown as Decoder;
-  let limit = cap;
+  // What every decoder in the chain has asked for so far: the one we read
+  // gives at most `cap`, and those under it share one budget of 3 × cap.
+  const sizes = new Map<Decoder, number>();
+  let total = 0;
   let link: unknown = top;
-  for (let depth = 0; depth < 8 && link && typeof link === "object"; depth++) {
-    const decoder = link as Decoder;
-    if (typeof decoder.ensureBuffer !== "function") break;
-    const grow = decoder.ensureBuffer.bind(decoder);
-    const max = limit;
-    decoder.ensureBuffer = (requested: number) => {
-      if (requested > max) throw new Error(`decodes to more than ${cap} bytes`);
-      return grow(requested);
-    };
-    limit *= 3;
-    link = decoder.stream;
+  try {
+    for (let depth = 0; depth < 8 && link && typeof link === "object"; depth++) {
+      const decoder = link as Decoder;
+      if (typeof decoder.ensureBuffer !== "function") break;
+      const grow = decoder.ensureBuffer.bind(decoder);
+      const isTop = depth === 0;
+      decoder.ensureBuffer = (requested: number) => {
+        // Past the cap the stream counts as a full one: inflating that far cost as much.
+        if (isTop && requested > cap) requested = cap + 1;
+        total += requested - (sizes.get(decoder) ?? 0);
+        sizes.set(decoder, requested);
+        if (requested > cap && isTop) throw new Error(`decodes to more than ${cap} bytes`);
+        if (total > 4 * cap) throw new Error(`decodes to more than ${cap} bytes`);
+        return grow(requested);
+      };
+      link = decoder.stream;
+    }
+    const bytes = top.decode();
+    if (bytes.length > cap) throw new Error(`decodes to more than ${cap} bytes`);
+    return bytes;
+  } finally {
+    spent?.(total);
   }
-  const bytes = top.decode();
-  if (bytes.length > cap) throw new Error(`decodes to more than ${cap} bytes`);
-  return bytes;
 }
+
+const ASCII_FILTERS = new Set(["ASCIIHexDecode", "AHx", "ASCII85Decode", "A85"]);
 
 function safeStreamBytes(stream: PDFStream, cap: number): Uint8Array | undefined {
   try {

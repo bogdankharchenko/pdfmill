@@ -24,13 +24,13 @@ export const MAX_INVENTORY = 1000;
 /** Nesting of form XObjects followed (a form drawing a form …). */
 const MAX_FORM_DEPTH = 12;
 /**
- * The most pixels decoded to make a PNG. The decoded samples, the RGB copy,
- * the PNG's rows and the PNG itself sit in a Worker's 128 MB at once, next
- * to the PDF: about 16 bytes a pixel, so 3 MP is under 50 MB.
+ * The most pixels decoded to make a PNG. The decoder's buffer, the samples,
+ * the RGB copy and the PNG's copies peak near 27 bytes a pixel, next to the
+ * PDF itself in a Worker's 128 MB: 2 MP is about 55 MB.
  */
-export const MAX_DECODE_PIXELS = 3_000_000;
+export const MAX_DECODE_PIXELS = 2_000_000;
 /** The most bytes a picture's samples may decode to (16-bit or CMYK samples take more than pixels say). */
-export const MAX_DECODE_BYTES = 12 * 1024 * 1024;
+export const MAX_DECODE_BYTES = 8 * 1024 * 1024;
 /** The most bytes one page's or form's drawing instructions may decode to; past it that stream is not read. */
 const MAX_CONTENT_BYTES = 8 * 1024 * 1024;
 /** Drawing instructions decoded in one request, over every page and form read once each. */
@@ -96,29 +96,54 @@ export function inventory(doc: PDFDocument, pageIndices: number[]): Inventory {
     }
     return id;
   };
-  /** The names each stream draws, scanned once; undefined when it can't be read or is too large to. */
-  const scanned = new Map<PDFStream, string[] | undefined>();
-  const namesIn = (streams: PDFStream[]): string[] | undefined => {
-    const names = new Set<string>();
-    const state: ScanState = { name: undefined };
-    let read = false;
-    for (const stream of streams) {
-      let bytes: Uint8Array;
-      try {
-        bytes = streamBytes(stream, MAX_CONTENT_BYTES);
-      } catch {
-        continue;
-      }
-      read = true;
+  /** What each stream draws, scanned once a request; undefined when it can't be read or is too large to. */
+  const scanned = new Map<PDFStream, StreamScan | undefined>();
+  const scanOf = (stream: PDFStream): StreamScan | undefined => {
+    if (scanned.has(stream)) return scanned.get(stream);
+    let scan: StreamScan | undefined;
+    try {
+      const bytes = streamBytes(stream, MAX_CONTENT_BYTES);
       contentBytes += bytes.length;
       if (contentBytes > MAX_TOTAL_CONTENT_BYTES) throw new HttpError(422, "The PDF's pages hold too many drawing instructions to read");
-      scanDraws(bytes, names, state);
+      scan = scanDraws(bytes);
+    } catch (e) {
+      if (e instanceof HttpError) throw e;
+      scan = undefined;
     }
-    return read ? [...names] : undefined;
+    scanned.set(stream, scan);
+    return scan;
   };
-  const formNames = (form: PDFStream): string[] | undefined => {
-    if (!scanned.has(form)) scanned.set(form, namesIn([form]));
-    return scanned.get(form);
+  /**
+   * The names a run of streams draws, read as one (a page's content may be
+   * split anywhere between tokens, so a name can end one stream and its Do
+   * start the next); undefined when none can be read.
+   */
+  const namesIn = (streams: PDFStream[]): string[] | undefined => {
+    const scans = streams.map(scanOf).filter((scan): scan is StreamScan => scan !== undefined);
+    if (scans.length === 0) return undefined;
+    if (scans.length === 1) return scans[0].names;
+    const names = new Set<string>();
+    let carried: string | undefined;
+    for (const scan of scans) {
+      if (scan.startsWithDo && carried !== undefined) names.add(carried);
+      for (const name of scan.names) names.add(name);
+      if (scan.empty) continue;
+      carried = scan.endName;
+    }
+    if (names.size > MAX_NAMES_PER_STREAM) throw tooManyNames();
+    return [...names];
+  };
+  /** Each XObject dictionary's entries by name, read once. */
+  const xobjectMaps = new Map<PDFDict, Map<string, unknown>>();
+  const xobjectsOf = (resources: PDFDict | undefined): Map<string, unknown> | undefined => {
+    const dict = resources?.lookup(PDFName.of("XObject"));
+    if (!(dict instanceof PDFDict)) return undefined;
+    let map = xobjectMaps.get(dict);
+    if (!map) {
+      map = new Map(dict.entries().map(([key, value]) => [key.decodeText(), value]));
+      xobjectMaps.set(dict, map);
+    }
+    return map;
   };
   /** Image ids each form reaches (with the resources it reads names against), once known in full. */
   const reached = new Map<string, number[]>();
@@ -129,11 +154,13 @@ export function inventory(doc: PDFDocument, pageIndices: number[]): Inventory {
   const reach = (names: string[], resources: PDFDict | undefined, depth: number, page: number): { ids: Set<number>; whole: boolean } => {
     const ids = new Set<number>();
     let whole = true;
-    const xobjects = resources?.lookup(PDFName.of("XObject"));
-    if (!(xobjects instanceof PDFDict)) return { ids, whole };
+    // Names from the content are looked up in a map, never made into
+    // PDFNames: pdf-lib keeps every PDFName for good, request after request.
+    const xobjects = xobjectsOf(resources);
+    if (!xobjects) return { ids, whole };
     for (const name of names) {
       if (++draws > MAX_DRAWS) throw new HttpError(422, `The PDF draws more than ${MAX_DRAWS} pictures and forms; too many to read`);
-      const raw = xobjects.get(PDFName.of(name));
+      const raw = xobjects.get(name);
       const ref = raw instanceof PDFRef ? raw : undefined;
       const obj = ref ? doc.context.lookup(ref) : raw;
       if (!(obj instanceof PDFStream)) continue;
@@ -158,7 +185,7 @@ export function inventory(doc: PDFDocument, pageIndices: number[]): Inventory {
         }
       } else if (subtype === PDFName.of("Form")) {
         if (depth >= MAX_FORM_DEPTH) {
-          whole = false;
+          whole = false; // Not marked walked: a shallower path on this page may still reach it.
           continue;
         }
         const own = obj.dict.lookup(PDFName.of("Resources"));
@@ -176,7 +203,7 @@ export function inventory(doc: PDFDocument, pageIndices: number[]): Inventory {
           continue;
         }
         walked.add(key);
-        const inner = formNames(obj);
+        const inner = namesIn([obj]);
         if (!inner) continue;
         const found = reach(inner, formResources, depth + 1, page);
         if (found.whole) reached.set(key, [...found.ids]);
@@ -197,7 +224,9 @@ export function inventory(doc: PDFDocument, pageIndices: number[]): Inventory {
       const s = Contents.lookup(i);
       if (s instanceof PDFStream) streams.push(s);
     }
-    const names = streams.length === 1 ? formNames(streams[0]) : namesIn(streams);
+    // pdf-lib wraps a loaded page's content as [q, content, Q]; each part is
+    // scanned once a request, so pages sharing their content read it once.
+    const names = namesIn(streams);
     if (!names) continue; // A page whose content can't be read draws nothing we can find.
     walked = new Set<string>();
     for (const id of reach(names, Resources, 0, index + 1).ids) {
@@ -208,10 +237,20 @@ export function inventory(doc: PDFDocument, pageIndices: number[]): Inventory {
   return { pageCount: pages.length, pagesRead: pageIndices.map((i) => i + 1), images: [...byId.values()], overflow: overflowIds.size };
 }
 
-interface ScanState {
-  /** The name just before the current token, if the token before it was a name. */
-  name: string | undefined;
+/** What one stream draws, and how it joins the streams around it. */
+export interface StreamScan {
+  /** Names drawn with Do inside the stream, each once. */
+  names: string[];
+  /** The first token is Do, drawing the name the stream before ended with. */
+  startsWithDo: boolean;
+  /** The last token is a name (a Do may open the next stream). */
+  endName: string | undefined;
+  /** No tokens at all. */
+  empty: boolean;
 }
+
+/** The longest name the PDF spec allows; a longer one names nothing a reader would draw. */
+const MAX_NAME_BYTES = 127;
 
 const WHITE = new Uint8Array(256);
 for (const b of [0x00, 0x09, 0x0a, 0x0c, 0x0d, 0x20]) WHITE[b] = 1;
@@ -219,14 +258,22 @@ const DELIM = new Uint8Array(256);
 for (const ch of "()<>[]{}/%") DELIM[ch.charCodeAt(0)] = 1;
 const isRegular = (b: number) => !WHITE[b] && !DELIM[b];
 
+const tooManyNames = () => new HttpError(422, `The PDF draws more than ${MAX_NAMES_PER_STREAM} different pictures and forms on one page or form; too many to read`);
+
 /**
- * Adds to `names` each name drawn with `Do` in a stretch of drawing
- * instructions, reading the bytes once and keeping nothing else. Strings,
- * comments and inline image data are skipped so their bytes aren't taken
- * for instructions. `state` carries a name across the streams of one page.
+ * The names a stretch of drawing instructions draws with `Do`, read in one
+ * pass that keeps nothing else: a name is made into a string only when a
+ * Do follows it. Strings, comments and inline image data are skipped so
+ * their bytes aren't taken for instructions.
  */
-export function scanDraws(bytes: Uint8Array, names: Set<string>, state: ScanState): void {
+export function scanDraws(bytes: Uint8Array): StreamScan {
   const n = bytes.length;
+  const names = new Set<string>();
+  let startsWithDo = false;
+  let empty = true;
+  // The name just before the current token, by its offsets: -1 when the token before was not a name.
+  let nameStart = -1;
+  let nameEnd = -1;
   let i = 0;
   while (i < n) {
     const b = bytes[i];
@@ -239,17 +286,20 @@ export function scanDraws(bytes: Uint8Array, names: Set<string>, state: ScanStat
       while (i < n && bytes[i] !== 0x0a && bytes[i] !== 0x0d) i++;
       continue;
     }
+    const first = empty;
+    empty = false;
     if (b === 0x2f) {
       // /Name
       let j = i + 1;
       while (j < n && isRegular(bytes[j])) j++;
-      // Kept as written: PDFName.of undoes #xx escapes itself, as it did for the resource names.
-      state.name = latin1(bytes, i + 1, j);
+      nameStart = i + 1;
+      nameEnd = j;
       i = j;
       continue;
     }
-    const before = state.name;
-    state.name = undefined;
+    const start = nameStart;
+    const end = nameEnd;
+    nameStart = nameEnd = -1;
     if (b === 0x28) {
       // (literal string), with nesting and backslash escapes
       let depth = 1;
@@ -279,27 +329,43 @@ export function scanDraws(bytes: Uint8Array, names: Set<string>, state: ScanStat
     const len = j - i;
     if (len === 2 && b === 0x44 && bytes[i + 1] === 0x6f) {
       // Do: the name before it is what's drawn
-      const name = before;
-      if (name !== undefined && !names.has(name)) {
-        if (names.size >= MAX_NAMES_PER_STREAM) throw new HttpError(422, `The PDF draws more than ${MAX_NAMES_PER_STREAM} different pictures and forms on one page; too many to read`);
-        names.add(name);
+      if (first) startsWithDo = true;
+      else if (start >= 0) {
+        const name = nameText(bytes, start, end);
+        if (name !== undefined && !names.has(name)) {
+          if (names.size >= MAX_NAMES_PER_STREAM) throw tooManyNames();
+          names.add(name);
+        }
       }
     } else if (len === 2 && b === 0x49 && bytes[i + 1] === 0x44) {
-      // ID: inline image data runs to whitespace, "EI", whitespace (or the end)
+      // ID: inline image data runs to "EI" between whitespace (or the end).
+      // Hex-encoded data may end in ">" right before it.
       j++;
-      while (j < n && !(bytes[j] === 0x45 && bytes[j + 1] === 0x49 && WHITE[bytes[j - 1]] && (j + 2 >= n || WHITE[bytes[j + 2]] || DELIM[bytes[j + 2]]))) j++;
+      while (j < n && !(bytes[j] === 0x45 && bytes[j + 1] === 0x49 && (WHITE[bytes[j - 1]] || bytes[j - 1] === 0x3e) && (j + 2 >= n || WHITE[bytes[j + 2]] || DELIM[bytes[j + 2]]))) j++;
       j += 2;
     }
     i = j;
   }
+  return { names: [...names], startsWithDo, endName: nameStart >= 0 ? nameText(bytes, nameStart, nameEnd) : undefined, empty };
 }
 
-/** Bytes as a string, one character per byte. */
-function latin1(bytes: Uint8Array, start: number, end: number): string {
-  let out = "";
-  for (let k = start; k < end; k++) out += String.fromCharCode(bytes[k]);
-  return out;
+/** A name's text with #xx escapes undone, as pdf-lib reads names in dictionaries; undefined past MAX_NAME_BYTES. */
+function nameText(bytes: Uint8Array, start: number, end: number): string | undefined {
+  if (end - start > MAX_NAME_BYTES) return undefined;
+  // Collect the codes and make one string: adding a character at a time
+  // leaves a chain of small strings behind for every name.
+  const codes: number[] = [];
+  for (let k = start; k < end; k++) {
+    const c = bytes[k];
+    if (c === 0x23 && k + 2 < end && isHex(bytes[k + 1]) && isHex(bytes[k + 2])) {
+      codes.push(parseInt(String.fromCharCode(bytes[k + 1], bytes[k + 2]), 16));
+      k += 2;
+    } else codes.push(c);
+  }
+  return String.fromCharCode(...codes);
 }
+
+const isHex = (c: number) => (c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x46) || (c >= 0x61 && c <= 0x66);
 
 export interface ColorInfo {
   name: string;

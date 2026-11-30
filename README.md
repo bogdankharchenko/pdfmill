@@ -285,7 +285,7 @@ A locked PDF sent without its password returns only `{ "pageCount", "encrypted":
             { "id": 7, "error": "No picture 7 on the pages read" }] }
 ```
 
-Each picture is listed once, on the first page that draws it (`pages` lists them all), including pictures inside embedded pages. `id` is the picture's object number in the PDF and stays the same between calls, so list first, then pass the `ids` you want. `minSide` leaves out logos and icons (pictures whose shorter side is below it); `skipped` counts what was left out. `preview` sets the long side of a JPEG preview for the first `previewLimit` pictures. Stored JPEGs come back byte for byte; other pictures are converted (`converted: true`), or with `"format": "original"` come back as PNG. `available: false` means the picture can't be returned (an unusual encoding, or over 3 megapixels to decode). Inline images and masks are not listed. Owner-locked PDFs open without a password.
+Each picture is listed once, on the first page that draws it (`pages` lists them all), including pictures inside embedded pages. `id` is the picture's object number in the PDF and stays the same between calls, so list first, then pass the `ids` you want. `minSide` leaves out logos and icons (pictures whose shorter side is below it); `skipped` counts what was left out. `preview` sets the long side of a JPEG preview for the first `previewLimit` pictures. Stored JPEGs come back byte for byte; other pictures are converted (`converted: true`), or with `"format": "original"` come back as PNG. `available: false` means the picture can't be returned (an unusual encoding, or over 2 megapixels to decode). Inline images and masks are not listed. Owner-locked PDFs open without a password.
 
 ### `/pdf/scripts` reply
 

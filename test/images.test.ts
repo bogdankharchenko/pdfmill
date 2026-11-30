@@ -207,9 +207,10 @@ describe("/pdf/images with hostile PDFs", () => {
     const doc = await PDFDocument.create();
     const photo = await doc.embedJpg(fixture("TEST_PHOTO"));
     doc.addPage([612, 792]);
-    // Eight forms, each drawing the next ten times: 10^8 draws if followed one by one.
+    // Eight forms, each drawing the next under ten names: 10^8 draws if followed one by one.
     const refs = Array.from({ length: 8 }, () => doc.context.nextRef());
-    refs.forEach((ref, i) => form(doc, ref, i + 1 < refs.length ? { N: refs[i + 1] } : { P: photo.ref }, 10));
+    const tenNames = (ref: PDFRef) => Object.fromEntries(Array.from({ length: 10 }, (_, n) => [`N${n}`, ref]));
+    refs.forEach((ref, i) => form(doc, ref, i + 1 < refs.length ? tenNames(refs[i + 1]) : { P: photo.ref }));
     // And one that draws itself.
     const loop = doc.context.nextRef();
     form(doc, loop, { L: loop });
@@ -320,7 +321,7 @@ describe("/pdf/images with hostile PDFs", () => {
     drawRef(doc, 0, huge, 400, 250);
     const res = await images({ source: { base64: b64(await doc.save()) }, ids: [huge.objectNumber], format: "original", store: false });
     expect(res.images[0]).toMatchObject({ id: huge.objectNumber, width: 4000, height: 2500, available: false });
-    expect(res.files![0]).toMatchObject({ id: huge.objectNumber, error: expect.stringContaining("more than the 3000000") });
+    expect(res.files![0]).toMatchObject({ id: huge.objectNumber, error: expect.stringContaining("more than the 2000000") });
   });
 
   it("lists a 4-megapixel picture stored as raw pixels as unavailable", async () => {

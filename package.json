@@ -8,6 +8,7 @@
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "test": "vitest run",
+    "test:memory": "vitest run --config vitest.memory.config.ts",
     "openapi": "vitest run test/openapi.test.ts --update",
     "lint:openapi": "npx --yes @stoplight/spectral-cli@6.17.0 lint openapi.json --fail-severity=warn",
     "typecheck": "tsc --noEmit",

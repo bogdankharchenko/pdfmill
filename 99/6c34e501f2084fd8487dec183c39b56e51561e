@@ -1,0 +1,21 @@
+package-lock.json
+  s_256641dbc17306::t_0ae4e3cd44f393 3,9
+package.json
+  s_256641dbc17306::t_74260d2a3dd5eb 3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "996c34e501f2084fd8487dec183c39b56e51561e",
+  "prompts": {},
+  "sessions": {
+    "s_256641dbc17306": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f9ba3519-8d6a-4dda-ab75-34fed292f381",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Bogdan Kharchenko <scriptor@gmail.com>"
+    }
+  }
+}

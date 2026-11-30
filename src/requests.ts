@@ -64,7 +64,7 @@ export const ImagesRequest = z
       .default("jpeg")
       .describe('"jpeg": every file a JPEG; a picture not stored as a plain JPEG is converted, which needs the IMAGES binding. "original": a stored JPEG as it is, anything else as a PNG.'),
     quality: z.number().int().min(1).max(100).default(90).describe("JPEG quality for converted pictures."),
-    store: z.boolean().default(true).describe("Save the files to R2 and return signed links; false returns them as base64, up to 24 MB in one reply (a file past that gets an error asking for it alone or stored)."),
+    store: z.boolean().default(true).describe("Save the files to R2 and return signed links; false returns them as base64, up to 12 MB in one reply (a file past that gets an error asking for it alone or stored)."),
     prefix: prefix.describe('R2 key prefix for stored files. Default: "extracted/<uuid>/", which the recommended expiry rule deletes after 7 days.'),
     linkTtl: LinkTtl.optional(),
   })

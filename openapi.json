@@ -5256,7 +5256,7 @@
           },
           "store": {
             "default": true,
-            "description": "Save the files to R2 and return signed links; false returns them as base64, up to 24 MB in one reply (a file past that gets an error asking for it alone or stored).",
+            "description": "Save the files to R2 and return signed links; false returns them as base64, up to 12 MB in one reply (a file past that gets an error asking for it alone or stored).",
             "type": "boolean"
           },
           "prefix": {

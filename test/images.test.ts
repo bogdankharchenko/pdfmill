@@ -203,7 +203,7 @@ function form(doc: PDFDocument, ref: PDFRef, draws: Record<string, PDFRef>, time
 }
 
 describe("/pdf/images with hostile PDFs", () => {
-  it("reads each form once per page, so forms drawing each other many times stay cheap", async () => {
+  it("reads each form once, so forms drawing each other many times stay cheap", async () => {
     const doc = await PDFDocument.create();
     const photo = await doc.embedJpg(fixture("TEST_PHOTO"));
     doc.addPage([612, 792]);
@@ -219,15 +219,84 @@ describe("/pdf/images with hostile PDFs", () => {
     expect(res.images.map((i) => i.id)).toEqual([photo.ref.objectNumber]);
   });
 
-  it("gives up on a page that draws too many pictures", async () => {
+  it("reads a 17 KB file holding millions of drawing instructions without parsing them into a list", async () => {
+    // 16 MB of "q Q" (save and restore, nothing drawn) compresses to about
+    // 17 KB. Parsed into a list of instructions it took about 750 MB.
+    const doc = await PDFDocument.create();
+    const photo = await doc.embedJpg(fixture("TEST_PHOTO"));
+    const bomb = doc.addPage([612, 792]);
+    bomb.node.set(PDFName.of("Contents"), doc.context.register(doc.context.flateStream("q Q\n".repeat(4_194_000))));
+    // Under the 8 MB a stream may decode to: read to the end, so the picture after 7 MB of "q Q" is found.
+    const page = doc.addPage([612, 792]);
+    const name = page.node.newXObject("Img", photo.ref);
+    page.node.set(PDFName.of("Contents"), doc.context.register(doc.context.flateStream(`${"q Q\n".repeat(1_800_000)}${name} Do\n`)));
+    const bytes = await doc.save();
+    expect(bytes.length).toBeLessThan(40_000);
+    const res = await images({ source: { base64: b64(bytes) } });
+    expect(res.images.map((i) => [i.id, i.pages])).toEqual([[photo.ref.objectNumber, [2]]]);
+  });
+
+  it("lists a picture drawn 200,001 times on a page once", async () => {
     const doc = await PDFDocument.create();
     const photo = await doc.embedJpg(fixture("TEST_PHOTO"));
     const page = doc.addPage([612, 792]);
     const name = page.node.newXObject("Img", photo.ref);
     page.node.addContentStream(doc.context.register(doc.context.flateStream(`${name} Do\n`.repeat(200_001))));
+    const res = await images({ source: { base64: b64(await doc.save()) } });
+    expect(res.images.map((i) => i.id)).toEqual([photo.ref.objectNumber]);
+  });
+
+  it("gives up on a page that draws too many different pictures", async () => {
+    const doc = await PDFDocument.create();
+    const photo = await doc.embedJpg(fixture("TEST_PHOTO"));
+    const page = doc.addPage([612, 792]);
+    const ops = Array.from({ length: 10_001 }, (_, i) => `/N${i} Do\n`).join("");
+    page.node.addContentStream(doc.context.register(doc.context.flateStream(ops)));
+    page.node.newXObject("Img", photo.ref);
     const res = await post("/pdf/images", { source: { base64: b64(await doc.save()) } });
     expect(res.status).toBe(422);
     expect((await res.json<{ error: string }>()).error).toContain("too many");
+  });
+
+  it("reads a background drawn on every page of a 40-page memo once", async () => {
+    // A 2 MB background on 40 pages: 80 MB if read once a page, past the 64 MB a request reads.
+    const doc = await PDFDocument.create();
+    const photo = await doc.embedJpg(fixture("TEST_PHOTO"));
+    const background = doc.context.nextRef();
+    doc.context.assign(
+      background,
+      doc.context.flateStream(`${"q Q\n".repeat(500_000)}/P Do\n`, { Type: "XObject", Subtype: "Form", BBox: [0, 0, 612, 792], Resources: { XObject: { P: photo.ref } } }),
+    );
+    for (let p = 0; p < 40; p++) {
+      doc.addPage([612, 792]);
+      drawRef(doc, p, background, 612, 792);
+    }
+    const res = await images({ source: { base64: b64(await doc.save()) }, maxPages: 40 });
+    expect(res.images.map((i) => [i.id, i.pages])).toEqual([[photo.ref.objectNumber, Array.from({ length: 40 }, (_, p) => p + 1)]]);
+  });
+
+  it("does not take a name in a string or inside an inline image for a drawn picture", async () => {
+    const doc = await PDFDocument.create();
+    const photo = await doc.embedJpg(fixture("TEST_PHOTO"));
+    const logo = await doc.embedJpg(fixture("TEST_LOGO"));
+    const page = doc.addPage([612, 792]);
+    const p = page.node.newXObject("Img", photo.ref);
+    const l = page.node.newXObject("Img", logo.ref);
+    const ops = `BT (${p} Do \\) (${p} Do\\))) Tj ET <${p}> Tj % ${p} Do\nBI /W 8 /H 1 /CS /G /BPC 8 ID ${p} Do\nEI\n${l} Do\n`;
+    page.node.addContentStream(doc.context.register(doc.context.flateStream(ops)));
+    const res = await images({ source: { base64: b64(await doc.save()) } });
+    expect(res.images.map((i) => i.id)).toEqual([logo.ref.objectNumber]);
+  });
+
+  it("finds a picture whose name and Do sit in two of a page's content streams", async () => {
+    const doc = await PDFDocument.create();
+    const photo = await doc.embedJpg(fixture("TEST_PHOTO"));
+    const page = doc.addPage([612, 792]);
+    const name = page.node.newXObject("Img", photo.ref);
+    page.node.addContentStream(doc.context.register(doc.context.flateStream(`q 100 0 0 100 0 0 cm ${name}`)));
+    page.node.addContentStream(doc.context.register(doc.context.flateStream("Do Q")));
+    const res = await images({ source: { base64: b64(await doc.save()) } });
+    expect(res.images.map((i) => i.id)).toEqual([photo.ref.objectNumber]);
   });
 
   it("refuses a picture whose data inflates past its size", async () => {
@@ -251,7 +320,18 @@ describe("/pdf/images with hostile PDFs", () => {
     drawRef(doc, 0, huge, 400, 250);
     const res = await images({ source: { base64: b64(await doc.save()) }, ids: [huge.objectNumber], format: "original", store: false });
     expect(res.images[0]).toMatchObject({ id: huge.objectNumber, width: 4000, height: 2500, available: false });
-    expect(res.files![0]).toMatchObject({ id: huge.objectNumber, error: expect.stringContaining("more than the 8000000") });
+    expect(res.files![0]).toMatchObject({ id: huge.objectNumber, error: expect.stringContaining("more than the 3000000") });
+  });
+
+  it("lists a 4-megapixel picture stored as raw pixels as unavailable", async () => {
+    const doc = await PDFDocument.create();
+    doc.addPage([612, 792]);
+    const big = doc.context.register(
+      doc.context.flateStream(new Uint8Array(16), { Type: "XObject", Subtype: "Image", Width: 2000, Height: 2000, ColorSpace: "DeviceRGB", BitsPerComponent: 8 }),
+    );
+    drawRef(doc, 0, big, 200, 200);
+    const res = await images({ source: { base64: b64(await doc.save()) } });
+    expect(res.images[0]).toMatchObject({ id: big.objectNumber, available: false });
   });
 
   it("refuses a picture whose data is shorter than its size says", async () => {

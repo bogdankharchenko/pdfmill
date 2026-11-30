@@ -395,3 +395,57 @@ describe("found in review", () => {
     expect((await info(bytes)).bookmarks.map((b) => b.title)).toEqual(["Start", "New"]);
   });
 });
+
+describe("found in second review", () => {
+  it("keeps an attachment added in the same incremental save that copies a page", async () => {
+    // /Names as an indirect object: the copy writes the attachment into it.
+    const doc = await PDFDocument.load(await samplePdf(2));
+    doc.catalog.set(PDFName.of("Names"), doc.context.register(doc.context.obj({})));
+    const source = { base64: b64(await doc.save()) };
+    for (const step of [{ op: "duplicatePage", page: 1 }, { op: "selectPages", pages: [2, 1] }]) {
+      const bytes = await pdf("/pdf/edit", { source, incremental: true, operations: [{ op: "attachFile", name: "rent-roll.csv", file: { base64: btoa("unit,rent\n1,900\n") } }, step] });
+      expect((await info(bytes)).attachments.map((a) => a.name), step.op).toEqual(["rent-roll.csv"]);
+    }
+  });
+
+  it("gives each copy of a page its own note, popup and reply thread", async () => {
+    const doc = await PDFDocument.load(await samplePdf(2));
+    const ctx = doc.context;
+    const note = ctx.nextRef();
+    const popup = ctx.nextRef();
+    const reply = ctx.nextRef();
+    ctx.assign(note, ctx.obj({ Type: "Annot", Subtype: "Text", Rect: [10, 10, 30, 30], Contents: PDFString.of("Roof?"), Popup: popup }));
+    ctx.assign(popup, ctx.obj({ Type: "Annot", Subtype: "Popup", Rect: [40, 10, 140, 60], Parent: note }));
+    ctx.assign(reply, ctx.obj({ Type: "Annot", Subtype: "Text", Rect: [10, 40, 30, 60], Contents: PDFString.of("Replaced 2024"), IRT: note }));
+    doc.getPage(0).node.set(PDFName.of("Annots"), ctx.obj([note, popup, reply]));
+    const out = await PDFDocument.load(await pdf("/pdf/merge", { sources: [{ base64: b64(await doc.save()), pages: [1, 1] }] }));
+    for (const page of out.getPages()) {
+      const [n, p, r] = page.node.lookup(PDFName.of("Annots"), PDFArray).asArray() as PDFRef[];
+      const dict = (ref: PDFRef) => out.context.lookup(ref, PDFDict);
+      expect(dict(n).get(PDFName.of("Popup"))).toBe(p);
+      expect(dict(p).get(PDFName.of("Parent"))).toBe(n);
+      expect(dict(r).get(PDFName.of("IRT"))).toBe(n);
+    }
+    const [first, second] = out.getPages().map((p) => p.node.lookup(PDFName.of("Annots"), PDFArray).get(0));
+    expect(first).not.toBe(second);
+  });
+
+  it("stops reading bookmarks once their titles reach a million characters", async () => {
+    const doc = await PDFDocument.load(await samplePdf(1));
+    const ctx = doc.context;
+    const title = PDFString.of("t".repeat(1_000));
+    const root = ctx.nextRef();
+    const refs = Array.from({ length: 5_000 }, () => ctx.nextRef());
+    refs.forEach((ref, i) => ctx.assign(ref, ctx.obj({ Title: title, Parent: root, ...(i + 1 < refs.length ? { Next: refs[i + 1] } : {}) })));
+    ctx.assign(root, ctx.obj({ Type: "Outlines", First: refs[0], Last: refs[refs.length - 1] }));
+    doc.catalog.set(PDFName.of("Outlines"), root);
+    const r = await info(await doc.save());
+    expect(r.bookmarks.length).toBeLessThanOrEqual(1_001);
+    expect(r.bookmarksTruncated).toBe(true);
+  });
+
+  it("takes a flat request body of a million numbers", async () => {
+    const res = await post("/pdf/info", { source: { base64: b64(await samplePdf(1)) }, extra: new Array(1_000_000).fill(0) });
+    expect(res.status).toBe(200);
+  });
+});

@@ -442,7 +442,9 @@ function describe(id: number, page: number, stream: PDFStream): PdfImageEntry | 
     color,
   };
   const decodeArray = dict.lookup(PDFName.of("Decode"));
-  if (filters.length === 1 && filters[0] === "DCTDecode") {
+  // A JPEG, alone or under one text layer: ReportLab writes [/ASCII85Decode /DCTDecode].
+  const jpeg = filters[filters.length - 1] === "DCTDecode" && (filters.length === 1 || (filters.length === 2 && ["ASCII85Decode", "ASCIIHexDecode"].includes(filters[0])));
+  if (jpeg) {
     // A gray or RGB JPEG whose own colours are what the page shows. A Decode
     // array (inverted colours) or a palette means the bytes alone would be
     // wrong. A CMYK JPEG usually carries [1 0 …] only because PDF reads its
@@ -496,7 +498,12 @@ function colorInfo(cs: unknown, depth = 0): ColorInfo {
 /** A picture as an image file: the stored JPEG, or a PNG of its decoded pixels. */
 export async function imageFile(entry: PdfImageEntry): Promise<{ bytes: Uint8Array; mimeType: "image/jpeg" | "image/png" }> {
   if (entry.form === "jpeg" || entry.form === "cmyk-jpeg") {
-    const bytes = rawBytes(entry.stream);
+    let bytes: Uint8Array;
+    try {
+      bytes = jpegBytes(entry.stream);
+    } catch {
+      throw new HttpError(422, `Image ${entry.id} is not a readable JPEG`);
+    }
     if (bytes[0] !== 0xff || bytes[1] !== 0xd8) throw new HttpError(422, `Image ${entry.id} is not a readable JPEG`);
     return { bytes, mimeType: "image/jpeg" };
   }
@@ -699,14 +706,19 @@ function crc32(data: Uint8Array): number {
   return (c ^ 0xffffffff) >>> 0;
 }
 
-/** Where a stream's raw bytes are encrypted, the library keeps a decrypting transform with them. */
-function rawBytes(stream: PDFStream): Uint8Array {
-  if (stream instanceof PDFRawStream) {
-    if (!stream.transform) return stream.contents;
-    const noFilter = { lookup: () => undefined } as unknown as PDFDict;
-    return decodePDFRawStream({ dict: noFilter, contents: stream.contents, transform: stream.transform } as unknown as PDFRawStream).decode();
-  }
-  return stream.getContents();
+/**
+ * A stored JPEG's own bytes: decrypted where the file is encrypted (the
+ * library keeps a decrypting transform with them), and taken out of the text
+ * layer it may sit under.
+ */
+function jpegBytes(stream: PDFStream): Uint8Array {
+  if (!(stream instanceof PDFRawStream)) return stream.getContents();
+  const [layer] = filterNames(stream.dict).slice(0, -1);
+  if (!layer && !stream.transform) return stream.contents;
+  const dict = PDFDict.withContext(stream.dict.context);
+  if (layer) dict.set(PDFName.of("Filter"), PDFName.of(layer));
+  // Decryption and text filters only ever shrink what they read, so the stored size caps them.
+  return streamBytes(PDFRawStream.of(dict, stream.contents, stream.transform), stream.contents.length);
 }
 
 /** A decoder in the library's chain of filters (a port of pdf.js's DecodeStream). */

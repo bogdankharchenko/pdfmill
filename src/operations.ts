@@ -33,7 +33,7 @@ import { badRequest } from "./errors";
 import { Alignment, FIELD_EVENTS, applySettings, createField, fieldSettings, setFieldImage, setFieldScript, type Widget } from "./forms";
 import { addImagePage, drawImageInBox, embedImage, imageKind, uprightSize } from "./images";
 import { COPYRIGHT, COPYRIGHT_URL, CUSTOM_KEY, foreignXmp, setInfo, writeXmp } from "./metadata";
-import { LABEL_STYLES, type LabelStyle, MAX_BOOKMARKS, type NewBookmark, addBookmarks, addLink, copyPagesKeepingLinks, readBookmarks, retarget, setPageLabels, topOf } from "./navigation";
+import { LABEL_STYLES, type LabelStyle, MAX_BOOKMARK_DEPTH, MAX_BOOKMARKS, type NewBookmark, addBookmarks, addLink, copyPagesKeepingLinks, readBookmarks, retarget, setPageLabels, topOf } from "./navigation";
 import { resolvePages } from "./pages";
 import { FontSource, ImagePageOptions, Layer, PageSize, PageSpec, PdfSource, Source, pageSize } from "./schemas";
 import { type Ctx, loadPdf, openPdf, readSource } from "./sources";
@@ -430,7 +430,7 @@ const variants = [
             from: z.number().int().positive().describe("1-based page this range starts at."),
             style: z.enum(Object.keys(LABEL_STYLES) as [LabelStyle, ...LabelStyle[]]).default("decimal").describe('"decimal" 1, 2; "lowerRoman" i, ii; "upperRoman" I, II; "lowerLetters" a, b; "upperLetters" A, B; "none": the prefix alone.'),
             prefix: z.string().max(100).optional().describe('Put before each number, e.g. "A-" gives A-1, A-2.'),
-            start: z.number().int().positive().default(1).describe("The first page's number."),
+            start: z.number().int().positive().max(1_000_000).default(1).describe("The first page's number."),
           })
           .meta({ id: "PageLabelRange", description: "Page labels from one page on, up to the next range." }),
       )
@@ -539,15 +539,17 @@ export const Operations = z.array(Operation).max(500).describe("Steps to run, in
 /**
  * Adds a PDF's pages (or some of them) or a PNG/JPEG image as a page, at
  * index `at` (default: the end). Used by merge and insertPdf. Returns the
- * first page added, and the source's own bookmarks for the pages taken
- * (each opening its page's first copy), for merge to nest under the source.
+ * first page added (none when `pages` took none) and, `withBookmarks`, the
+ * source's own bookmarks for the pages taken (each opening its page's first
+ * copy), for merge to nest under the source.
  */
 export async function addSource(
   doc: PDFDocument,
   bytes: Uint8Array,
   opts: { password?: string; preserveXFA?: boolean; pages?: z.infer<typeof PageSpec>; size: z.infer<typeof ImagePageOptions.size>; margin: number },
   at = doc.getPageCount(),
-): Promise<{ first: PDFPage; bookmarks: NewBookmark[] }> {
+  withBookmarks = false,
+): Promise<{ first?: PDFPage; bookmarks: NewBookmark[] }> {
   if (imageKind(bytes)) {
     if (opts.pages !== undefined) throw badRequest('"pages" does not apply to an image');
     await addImagePage(doc, bytes, opts.size === "image" ? "image" : pageSize(opts.size), opts.margin, at);
@@ -566,17 +568,27 @@ export async function addSource(
       const children = keep(b.children);
       return page || children.length ? [{ title: b.title, target: page && topOf(page), children }] : [];
     });
-  return { first: copies[0], bookmarks: keep(readBookmarks(src).bookmarks) };
+  if (!withBookmarks) return { first: copies[0], bookmarks: [] };
+  let own: ReturnType<typeof readBookmarks>["bookmarks"] = [];
+  try {
+    own = readBookmarks(src).bookmarks;
+  } catch {
+    // An unreadable outline: the source gets its own bookmark, with none under it.
+  }
+  return { first: copies[0], bookmarks: keep(own) };
 }
 
-/** Counts bookmarks, nested ones included. */
-function countBookmarks(list: { children?: unknown[] }[]): number {
-  return list.reduce((n, b) => n + 1 + countBookmarks((b.children ?? []) as { children?: unknown[] }[]), 0);
-}
-
-/** Refuses more bookmarks than one document may get. */
-export function checkBookmarkCount(list: { children?: unknown[] }[]) {
-  if (countBookmarks(list) > MAX_BOOKMARKS) throw badRequest(`More than ${MAX_BOOKMARKS} bookmarks`);
+/** Refuses more bookmarks, or deeper nesting, than one document may get: what /pdf/info and later steps read back. */
+export function checkBookmarks(list: { children?: unknown[] }[]) {
+  let count = 0;
+  const walk = (items: { children?: unknown[] }[], depth: number) => {
+    for (const b of items) {
+      if (depth >= MAX_BOOKMARK_DEPTH) throw badRequest(`Bookmarks nest more than ${MAX_BOOKMARK_DEPTH} deep`);
+      if (++count > MAX_BOOKMARKS) throw badRequest(`More than ${MAX_BOOKMARKS} bookmarks`);
+      walk((b.children ?? []) as { children?: unknown[] }[], depth + 1);
+    }
+  };
+  walk(list, 0);
 }
 
 // ---------- helpers ----------
@@ -843,7 +855,7 @@ export class Editor {
 
       // ----- navigation -----
       case "addBookmarks": {
-        checkBookmarkCount(op.bookmarks);
+        checkBookmarks(op.bookmarks);
         const toNew = (list: BookmarkInput[]): NewBookmark[] => list.map((b) => ({ title: b.title, target: topOf(this.page(b.page)), open: b.open, children: toNew(b.children ?? []) }));
         addBookmarks(doc, toNew(op.bookmarks), op.replace);
         break;

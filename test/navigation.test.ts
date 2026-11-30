@@ -1,10 +1,17 @@
-import { PDFDocument, PDFName, PDFPageLeaf, PDFString } from "@cantoo/pdf-lib";
+import { PDFArray, PDFDict, PDFDocument, PDFName, PDFPageLeaf, type PDFRef, PDFString } from "@cantoo/pdf-lib";
 import { describe, expect, it } from "vitest";
 import type { InfoResponse } from "../src/replies";
 import { type Ctx, sourceTitle } from "../src/sources";
 import { b64, bucket, call, json, post, samplePdf } from "./helpers";
 
 const fromB64 = (s: string) => Uint8Array.from(atob(s), (ch) => ch.charCodeAt(0));
+
+/** Base64 for a file too big to spread into one call, as helpers' b64 does. */
+function bigB64(bytes: Uint8Array): string {
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
 
 /** Runs create, edit or merge and returns the PDF. */
 async function pdf(path: string, body: Record<string, unknown>): Promise<Uint8Array> {
@@ -293,5 +300,98 @@ describe("hostile navigation", () => {
     const r = await info(await doc.save());
     expect(r.pages[0].links).toEqual([]);
     expect(r.pageCount).toBe(1);
+  });
+});
+
+describe("found in review", () => {
+  it("writes a link's address so it can't become PDF syntax", async () => {
+    const url = "https://a.test/a)/JS(app.alert(1))/S/JavaScript/X(\\";
+    const bytes = await pdf("/pdf/edit", { source: { base64: b64(await samplePdf(1)) }, operations: [{ op: "addLink", page: 1, x: 0, y: 0, width: 50, height: 50, url }] });
+    const doc = await PDFDocument.load(bytes);
+    const action = doc.getPage(0).node.lookup(PDFName.of("Annots"), PDFArray).lookup(0, PDFDict).lookup(PDFName.of("A"), PDFDict);
+    expect(action.lookup(PDFName.of("S"))).toBe(PDFName.of("URI"));
+    expect(action.has(PDFName.of("JS"))).toBe(false);
+    expect(targets(await info(bytes), 1)).toEqual([url]);
+  });
+
+  it("gives each copy of a page taken twice its own links, each going where it should", async () => {
+    // Page 1 links to pages 3 (three ways) and to a web page.
+    const bytes = await pdf("/pdf/merge", { sources: [{ base64: b64(await linkedPdf()), pages: [1, 1, 3] }] });
+    const r = await info(bytes);
+    expect(targets(r, 1)).toEqual([3, 3, 3, "https://example.com/"]);
+    expect(targets(r, 2)).toEqual([3, 3, 3, "https://example.com/"]);
+    expect(await orphanPages(bytes)).toBe(0);
+    // A link added to one copy stays on that copy.
+    const selected = await pdf("/pdf/edit", { source: { base64: b64(await linkedPdf()) }, operations: [{ op: "selectPages", pages: [1, 1] }, { op: "addLink", page: 1, x: 0, y: 0, width: 5, height: 5, toPage: 2 }] });
+    const s = await info(selected);
+    expect(s.pages[0].links).toHaveLength(2);
+    expect(s.pages[1].links).toHaveLength(1);
+  });
+
+  it("an incremental save writes only what changed, not the links it copied from", async () => {
+    const original = await linkedPdf();
+    // Without object streams, every object the update writes appears as "n 0 obj".
+    const out = await json<{ base64: string }>(post("/pdf/edit", { source: { base64: b64(original) }, incremental: true, operations: [{ op: "duplicatePage", page: 1 }], output: { store: false, useObjectStreams: false } }));
+    const bytes = fromB64(out.base64);
+    const before = await PDFDocument.load(original);
+    const linkNumbers = before.getPage(0).node.lookup(PDFName.of("Annots"), PDFArray).asArray().map((ref) => (ref as PDFRef).objectNumber);
+    const appended = new TextDecoder("latin1").decode(bytes.subarray(original.length));
+    const written = new Set([...appended.matchAll(/(\d+) 0 obj/g)].map((m) => Number(m[1])));
+    expect(written.size).toBeGreaterThan(0);
+    expect(linkNumbers.filter((n) => written.has(n))).toEqual([]);
+    expect((await info(bytes)).pageCount).toBe(4);
+  });
+
+  it("caps text a file repeats into a huge reply", async () => {
+    const doc = await PDFDocument.load(await samplePdf(50));
+    const ctx = doc.context;
+    const note = ctx.register(ctx.obj({ Type: "Annot", Subtype: "Square", Rect: [0, 0, 1, 1], Contents: PDFString.of("x".repeat(5_000)) }));
+    doc.getPage(0).node.set(PDFName.of("Annots"), ctx.obj(Array.from({ length: 20_000 }, () => note)));
+    doc.catalog.set(PDFName.of("PageLabels"), ctx.obj({ Nums: [0, ctx.obj({ S: PDFName.of("A"), St: 20_000_000, P: PDFString.of("p".repeat(5_000)) })] }));
+    const res = await post("/pdf/info", { source: { base64: bigB64(await doc.save()) } });
+    const body = await res.text();
+    expect(body.length).toBeLessThan(4_000_000);
+    const r = JSON.parse(body) as InfoResponse;
+    expect(r.pages[0].annotations[0].contents).toHaveLength(1_000);
+    expect(r.annotationsOmitted).toBeGreaterThan(0);
+    expect(r.pages.every((p) => (p.label ?? "").length <= 64)).toBe(true);
+  });
+
+  it("writes a letter label past 64 letters as digits", async () => {
+    const r = await info(await pdf("/pdf/edit", { source: { base64: b64(await samplePdf(2)) }, operations: [{ op: "setPageLabels", ranges: [{ from: 1, style: "upperLetters", start: 1_000_000 }] }] }));
+    expect(r.pages.map((p) => p.label)).toEqual(["1000000", "1000001"]);
+  });
+
+  it("points an open action written as a GoTo dictionary at the page's new place", async () => {
+    const doc = await PDFDocument.load(await samplePdf(3));
+    doc.catalog.set(PDFName.of("OpenAction"), doc.context.obj({ S: "GoTo", D: [doc.getPage(2).ref, PDFName.of("Fit")] }));
+    const bytes = await pdf("/pdf/edit", { source: { base64: b64(await doc.save()) }, operations: [{ op: "selectPages", pages: [3, 1] }] });
+    const out = await PDFDocument.load(bytes);
+    const open = out.catalog.lookup(PDFName.of("OpenAction"));
+    expect(open instanceof PDFArray && open.get(0)).toBe(out.getPage(0).ref);
+    const removed = await PDFDocument.load(await pdf("/pdf/edit", { source: { base64: b64(await doc.save()) }, operations: [{ op: "removePages", pages: [3] }] }));
+    expect(removed.catalog.has(PDFName.of("OpenAction"))).toBe(false);
+  });
+
+  it("refuses bookmarks nested deeper than they can be read back", async () => {
+    const nest = (depth: number): Record<string, unknown> => ({ title: `L${depth}`, page: 1, ...(depth > 1 ? { children: [nest(depth - 1)] } : {}) });
+    const ok = await post("/pdf/edit", { source: { base64: b64(await samplePdf(1)) }, operations: [{ op: "addBookmarks", bookmarks: [nest(32)] }] });
+    expect(ok.status).toBe(200);
+    for (const depth of [33, 3000]) {
+      const res = await post("/pdf/edit", { source: { base64: b64(await samplePdf(1)) }, operations: [{ op: "addBookmarks", bookmarks: [nest(depth)] }] });
+      expect(res.status, `depth ${depth}`).toBe(400);
+    }
+  });
+
+  it("merge with bookmarks skips a source whose pages take none", async () => {
+    const bytes = await pdf("/pdf/merge", { bookmarks: true, sources: [{ base64: b64(await samplePdf(1)), title: "One" }, { base64: b64(await samplePdf(1)), pages: "even", title: "None" }] });
+    expect((await info(bytes)).bookmarks).toEqual([{ title: "One", page: 1, children: [] }]);
+  });
+
+  it("appends after an outline whose /Last is missing", async () => {
+    const doc = await PDFDocument.load(await linkedPdf());
+    doc.catalog.lookup(PDFName.of("Outlines"), PDFDict).delete(PDFName.of("Last"));
+    const bytes = await pdf("/pdf/edit", { source: { base64: b64(await doc.save()) }, operations: [{ op: "addBookmarks", bookmarks: [{ title: "New", page: 2 }] }] });
+    expect((await info(bytes)).bookmarks.map((b) => b.title)).toEqual(["Start", "New"]);
   });
 });

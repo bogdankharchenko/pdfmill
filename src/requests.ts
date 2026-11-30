@@ -116,6 +116,10 @@ export const MergeRequest = z
       .min(1)
       .max(200)
       .describe("PDFs and images, in order. In a multipart request it may be left out: every uploaded PDF and image is merged in the order sent, except files the operations use."),
+    bookmarks: z
+      .boolean()
+      .default(false)
+      .describe("Add a bookmark for each source, opening its first page, with the source's own bookmarks nested under it. Titled by the source's title, else its file name, else \"Document n\"."),
     operations: Operations.default([]).describe("Steps to run on the merged document."),
     output: Output,
   })

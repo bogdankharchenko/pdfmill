@@ -216,3 +216,24 @@ function dropEncryptionLeftovers(doc: PDFDocument) {
     if (isXref || isEncrypt) doc.context.delete(ref);
   }
 }
+
+/**
+ * A merged source's bookmark title: its own, else its file name without the
+ * extension (from an upload, an R2 key or a URL's path, never its query,
+ * which may hold a signature), else "Document n".
+ */
+export function sourceTitle(src: { title?: string; key?: string; url?: string; upload?: string }, i: number, ctx: Ctx): string {
+  if (src.title) return src.title;
+  let file: string | undefined;
+  if (src.upload !== undefined) file = findUpload(ctx.uploads, src.upload).filename;
+  else if (src.key !== undefined) file = src.key;
+  else if (src.url !== undefined) {
+    try {
+      file = decodeURIComponent(new URL(src.url).pathname);
+    } catch {
+      file = undefined;
+    }
+  }
+  const base = file?.split("/").pop()?.replace(/\.[a-z0-9]{2,5}$/i, "").trim();
+  return base || `Document ${i + 1}`;
+}

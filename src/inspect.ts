@@ -13,6 +13,7 @@ import {
 } from "@cantoo/pdf-lib";
 import { describeField } from "./forms";
 import { COPYRIGHT, COPYRIGHT_URL, customInfo, readXmp } from "./metadata";
+import { Destinations, pageLinks, readBookmarks, readPageLabels } from "./navigation";
 import { resolvePages } from "./pages";
 import type { InfoResponse, LockedInfoResponse, ScriptsResponse, TextResponse } from "./replies";
 
@@ -86,8 +87,52 @@ function viewerPreferences(doc: PDFDocument) {
   };
 }
 
+/** Links and annotations listed in one request, over every page. */
+const MAX_LISTED_ANNOTATIONS = 20_000;
+
+/**
+ * Each page's label, links and annotations, and the bookmarks. A file whose
+ * outline or annotations can't be read still gets the rest of its report.
+ */
+function navigation(doc: PDFDocument): Pick<InfoResponse, "bookmarks" | "bookmarksTruncated" | "annotationsOmitted"> & { pages: Pick<InfoResponse["pages"][number], "label" | "links" | "annotations">[] } {
+  const pages = doc.getPages();
+  const pageIndex = new Map(pages.map((p, i) => [p.ref, i]));
+  const oneBased = (i: number | null) => (i === null ? null : i + 1);
+  let labels: string[] | null = null;
+  try {
+    labels = readPageLabels(doc);
+  } catch {
+    // An unreadable label tree: pages show their plain numbers.
+  }
+  const dests = new Destinations(doc);
+  const budget = { left: MAX_LISTED_ANNOTATIONS, omitted: 0 };
+  const perPage = pages.map((p, i) => {
+    let found: ReturnType<typeof pageLinks> = { links: [], annotations: [] };
+    try {
+      found = pageLinks(p, dests, pageIndex, budget);
+    } catch {
+      // A broken annotation array lists nothing for that page.
+    }
+    return {
+      label: labels?.[i] ?? null,
+      links: found.links.map((l) => ("page" in l ? { ...l, page: oneBased(l.page) } : l)),
+      annotations: found.annotations,
+    };
+  });
+  let read: ReturnType<typeof readBookmarks> = { bookmarks: [], truncated: false };
+  try {
+    read = readBookmarks(doc);
+  } catch {
+    // An unreadable outline lists no bookmarks.
+  }
+  type Read = ReturnType<typeof readBookmarks>["bookmarks"][number];
+  const numbered = (list: Read[]): InfoResponse["bookmarks"] => list.map((b) => ({ title: b.title, page: oneBased(b.page), children: numbered(b.children) }));
+  return { pages: perPage, bookmarks: numbered(read.bookmarks), bookmarksTruncated: read.truncated, annotationsOmitted: budget.omitted };
+}
+
 /** Everything about a document except its content. Load with preserveXFA so XFA can be reported. */
 export function documentInfo(doc: PDFDocument): InfoResponse {
+  const nav = navigation(doc);
   const custom = customInfo(doc);
   let form: InfoResponse["form"] = { hasXFA: false, fields: [], signatureFields: [] };
   try {
@@ -118,7 +163,10 @@ export function documentInfo(doc: PDFDocument): InfoResponse {
       copyrightUrl: custom[COPYRIGHT_URL] ?? null,
       custom: Object.fromEntries(Object.entries(custom).filter(([k]) => k !== COPYRIGHT && k !== COPYRIGHT_URL)),
     },
-    pages: doc.getPages().map(pageInfo),
+    pages: doc.getPages().map((p, i) => ({ ...pageInfo(p, i), ...nav.pages[i] })),
+    bookmarks: nav.bookmarks,
+    bookmarksTruncated: nav.bookmarksTruncated,
+    annotationsOmitted: nav.annotationsOmitted,
     form,
     layers: doc.getOptionalContentGroups().map((g) => ({ name: g.name, visible: g.visible })),
     viewerPreferences: viewerPreferences(doc),

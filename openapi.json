@@ -2376,6 +2376,12 @@
                 "description": "PDFs only: which pages to take, in this order.",
                 "$ref": "#/components/schemas/PageSpec"
               },
+              "title": {
+                "description": "Its bookmark title, with \"bookmarks\": true. Default: the file name.",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 500
+              },
               "size": {
                 "default": "A4",
                 "description": "Images only: paper to fit the image on (turned landscape for wide images), or \"image\" for a page the size of the image (1 px = 1 pt).",
@@ -2434,6 +2440,12 @@
                 "description": "PDFs only: which pages to take, in this order.",
                 "$ref": "#/components/schemas/PageSpec"
               },
+              "title": {
+                "description": "Its bookmark title, with \"bookmarks\": true. Default: the file name.",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 500
+              },
               "size": {
                 "default": "A4",
                 "description": "Images only: paper to fit the image on (turned landscape for wide images), or \"image\" for a page the size of the image (1 px = 1 pt).",
@@ -2483,6 +2495,12 @@
                 "description": "PDFs only: which pages to take, in this order.",
                 "$ref": "#/components/schemas/PageSpec"
               },
+              "title": {
+                "description": "Its bookmark title, with \"bookmarks\": true. Default: the file name.",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 500
+              },
               "size": {
                 "default": "A4",
                 "description": "Images only: paper to fit the image on (turned landscape for wide images), or \"image\" for a page the size of the image (1 px = 1 pt).",
@@ -2531,6 +2549,12 @@
               "pages": {
                 "description": "PDFs only: which pages to take, in this order.",
                 "$ref": "#/components/schemas/PageSpec"
+              },
+              "title": {
+                "description": "Its bookmark title, with \"bookmarks\": true. Default: the file name.",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 500
               },
               "size": {
                 "default": "A4",
@@ -2789,6 +2813,39 @@
         "examples": [
           "2026-10-05T12:00:00Z"
         ]
+      },
+      "Bookmark": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "page": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991,
+            "description": "1-based page it opens; negatives count from the end."
+          },
+          "open": {
+            "description": "Show its children when the document opens. Default: collapsed.",
+            "type": "boolean"
+          },
+          "children": {
+            "description": "Bookmarks nested under this one.",
+            "maxItems": 1000,
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Bookmark"
+            }
+          }
+        },
+        "required": [
+          "title",
+          "page"
+        ],
+        "description": "A bookmark in the viewer's outline panel: a title that opens a page."
       },
       "AddPageOperation": {
         "type": "object",
@@ -3131,7 +3188,7 @@
           "op",
           "source"
         ],
-        "description": "Inserts pages from another PDF, or a PNG/JPEG image as a new page."
+        "description": "Inserts pages from another PDF, or a PNG/JPEG image as a new page. Links between the inserted pages keep working."
       },
       "DrawTextOperation": {
         "type": "object",
@@ -4514,6 +4571,151 @@
         ],
         "description": "Removes XFA form data, leaving the regular form fields."
       },
+      "AddBookmarksOperation": {
+        "type": "object",
+        "properties": {
+          "op": {
+            "type": "string",
+            "const": "addBookmarks"
+          },
+          "bookmarks": {
+            "minItems": 1,
+            "maxItems": 1000,
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Bookmark"
+            }
+          },
+          "replace": {
+            "default": false,
+            "description": "Remove the document's own bookmarks first.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "op",
+          "bookmarks"
+        ],
+        "description": "Adds bookmarks (the outline panel viewers show), after the document's own or in place of them."
+      },
+      "AddLinkOperation": {
+        "type": "object",
+        "properties": {
+          "op": {
+            "type": "string",
+            "const": "addLink"
+          },
+          "page": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991,
+            "description": "1-based page the link is on; negatives count from the end."
+          },
+          "x": {
+            "type": "number"
+          },
+          "y": {
+            "type": "number",
+            "description": "Bottom edge (bottom-left origin) or top edge (top-left origin)."
+          },
+          "origin": {
+            "default": "bottom-left",
+            "$ref": "#/components/schemas/Origin"
+          },
+          "width": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "height": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "url": {
+            "type": "string",
+            "maxLength": 2000,
+            "format": "uri",
+            "description": "An http, https or mailto address."
+          },
+          "toPage": {
+            "description": "1-based page to go to; negatives count from the end.",
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "op",
+          "page",
+          "x",
+          "y",
+          "width",
+          "height"
+        ],
+        "description": "Makes an area of a page clickable: it opens a web address, or goes to another page."
+      },
+      "PageLabelRange": {
+        "type": "object",
+        "properties": {
+          "from": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991,
+            "description": "1-based page this range starts at."
+          },
+          "style": {
+            "default": "decimal",
+            "description": "\"decimal\" 1, 2; \"lowerRoman\" i, ii; \"upperRoman\" I, II; \"lowerLetters\" a, b; \"upperLetters\" A, B; \"none\": the prefix alone.",
+            "type": "string",
+            "enum": [
+              "decimal",
+              "upperRoman",
+              "lowerRoman",
+              "upperLetters",
+              "lowerLetters",
+              "none"
+            ]
+          },
+          "prefix": {
+            "description": "Put before each number, e.g. \"A-\" gives A-1, A-2.",
+            "type": "string",
+            "maxLength": 100
+          },
+          "start": {
+            "default": 1,
+            "description": "The first page's number.",
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "from"
+        ],
+        "description": "Page labels from one page on, up to the next range."
+      },
+      "SetPageLabelsOperation": {
+        "type": "object",
+        "properties": {
+          "op": {
+            "type": "string",
+            "const": "setPageLabels"
+          },
+          "ranges": {
+            "minItems": 1,
+            "maxItems": 1000,
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PageLabelRange"
+            },
+            "description": "In page order. Pages before the first range are numbered 1, 2, …"
+          }
+        },
+        "required": [
+          "op",
+          "ranges"
+        ],
+        "description": "Sets the page numbers viewers show, e.g. \"i, ii, iii\" for a cover section, then \"1, 2, 3\". Replaces any labels the document has."
+      },
       "SetLayerVisibilityOperation": {
         "type": "object",
         "properties": {
@@ -5036,6 +5238,15 @@
             "$ref": "#/components/schemas/DeleteXFAOperation"
           },
           {
+            "$ref": "#/components/schemas/AddBookmarksOperation"
+          },
+          {
+            "$ref": "#/components/schemas/AddLinkOperation"
+          },
+          {
+            "$ref": "#/components/schemas/SetPageLabelsOperation"
+          },
+          {
             "$ref": "#/components/schemas/SetLayerVisibilityOperation"
           },
           {
@@ -5094,6 +5305,9 @@
             "addJavaScript": "#/components/schemas/AddJavaScriptOperation",
             "setXFAJavaScript": "#/components/schemas/SetXFAJavaScriptOperation",
             "deleteXFA": "#/components/schemas/DeleteXFAOperation",
+            "addBookmarks": "#/components/schemas/AddBookmarksOperation",
+            "addLink": "#/components/schemas/AddLinkOperation",
+            "setPageLabels": "#/components/schemas/SetPageLabelsOperation",
             "setLayerVisibility": "#/components/schemas/SetLayerVisibilityOperation",
             "setViewerPreferences": "#/components/schemas/SetViewerPreferencesOperation",
             "setMetadata": "#/components/schemas/SetMetadataOperation",
@@ -5403,6 +5617,11 @@
             },
             "description": "PDFs and images, in order. In a multipart request it may be left out: every uploaded PDF and image is merged in the order sent, except files the operations use."
           },
+          "bookmarks": {
+            "default": false,
+            "description": "Add a bookmark for each source, opening its first page, with the source's own bookmarks nested under it. Titled by the source's title, else its file name, else \"Document n\".",
+            "type": "boolean"
+          },
           "operations": {
             "description": "Steps to run on the merged document.",
             "maxItems": 500,
@@ -5641,6 +5860,176 @@
           "rotation",
           "boxes"
         ]
+      },
+      "PageLink": {
+        "type": "object",
+        "properties": {
+          "x": {
+            "type": "number"
+          },
+          "y": {
+            "type": "number",
+            "description": "Bottom edge, in the page's own coordinates (bottom-left origin)."
+          },
+          "width": {
+            "type": "number"
+          },
+          "height": {
+            "type": "number"
+          },
+          "url": {
+            "description": "Where a web link goes.",
+            "type": "string"
+          },
+          "page": {
+            "description": "Where a link inside the document goes: a 1-based page, or null when that page isn't in the document.",
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "x",
+          "y",
+          "width",
+          "height"
+        ],
+        "description": "A clickable area: it has either url or page."
+      },
+      "PageAnnotation": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "The annotation's kind, e.g. \"Text\" (a comment), \"Highlight\", \"FreeText\", \"Stamp\"."
+          },
+          "x": {
+            "type": "number"
+          },
+          "y": {
+            "type": "number",
+            "description": "Bottom edge, in the page's own coordinates (bottom-left origin)."
+          },
+          "width": {
+            "type": "number"
+          },
+          "height": {
+            "type": "number"
+          },
+          "contents": {
+            "description": "Its text, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "x",
+          "y",
+          "width",
+          "height",
+          "contents"
+        ],
+        "description": "A comment, highlight, stamp or other markup. Links and form fields are listed elsewhere."
+      },
+      "DocumentPage": {
+        "type": "object",
+        "properties": {
+          "page": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991,
+            "description": "1-based page number."
+          },
+          "width": {
+            "type": "number",
+            "description": "Width in points."
+          },
+          "height": {
+            "type": "number",
+            "description": "Height in points."
+          },
+          "rotation": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991,
+            "description": "Clockwise rotation: 0, 90, 180 or 270."
+          },
+          "boxes": {
+            "$ref": "#/components/schemas/PageBoxes"
+          },
+          "label": {
+            "description": "The page number viewers show, e.g. \"iii\" or \"A-2\"; null when the document sets no page labels.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PageLink"
+            }
+          },
+          "annotations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PageAnnotation"
+            }
+          }
+        },
+        "required": [
+          "page",
+          "width",
+          "height",
+          "rotation",
+          "boxes",
+          "label",
+          "links",
+          "annotations"
+        ]
+      },
+      "BookmarkInfo": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "page": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "1-based page it opens, or null when it opens none in this document."
+          },
+          "children": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BookmarkInfo"
+            }
+          }
+        },
+        "required": [
+          "title",
+          "page",
+          "children"
+        ],
+        "description": "A bookmark in the outline panel."
       },
       "FieldSettings": {
         "type": "object",
@@ -6059,8 +6448,25 @@
           "pages": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/PageInfo"
+              "$ref": "#/components/schemas/DocumentPage"
             }
+          },
+          "bookmarks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BookmarkInfo"
+            },
+            "description": "The outline panel's bookmarks, nested."
+          },
+          "bookmarksTruncated": {
+            "type": "boolean",
+            "description": "Whether the document has more bookmarks than are listed (10,000)."
+          },
+          "annotationsOmitted": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991,
+            "description": "Links and annotations past the 20,000 listed per request."
           },
           "form": {
             "$ref": "#/components/schemas/FormInfo"
@@ -6091,6 +6497,9 @@
           "pdfA",
           "metadata",
           "pages",
+          "bookmarks",
+          "bookmarksTruncated",
+          "annotationsOmitted",
           "form",
           "layers",
           "viewerPreferences",

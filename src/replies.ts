@@ -42,6 +42,46 @@ const PageInfo = z
   })
   .meta({ id: "PageInfo" });
 
+const Area = {
+  x: z.number(),
+  y: z.number().describe("Bottom edge, in the page's own coordinates (bottom-left origin)."),
+  width: z.number(),
+  height: z.number(),
+};
+
+const DocumentPage = PageInfo.extend({
+  label: z.string().nullable().describe('The page number viewers show, e.g. "iii" or "A-2"; null when the document sets no page labels.'),
+  links: z.array(
+    z
+      .object({
+        ...Area,
+        url: z.string().optional().describe("Where a web link goes."),
+        page: z.number().int().nullable().optional().describe("Where a link inside the document goes: a 1-based page, or null when that page isn't in the document."),
+      })
+      .meta({ id: "PageLink", description: "A clickable area: it has either url or page." }),
+  ),
+  annotations: z.array(
+    z
+      .object({
+        type: z.string().describe('The annotation\'s kind, e.g. "Text" (a comment), "Highlight", "FreeText", "Stamp".'),
+        ...Area,
+        contents: z.string().nullable().describe("Its text, if any."),
+      })
+      .meta({ id: "PageAnnotation", description: "A comment, highlight, stamp or other markup. Links and form fields are listed elsewhere." }),
+  ),
+}).meta({ id: "DocumentPage" });
+
+type BookmarkInfo = { title: string; page: number | null; children: BookmarkInfo[] };
+const BookmarkInfo: z.ZodType<BookmarkInfo> = z
+  .object({
+    title: z.string(),
+    page: z.number().int().nullable().describe("1-based page it opens, or null when it opens none in this document."),
+    get children() {
+      return z.array(BookmarkInfo);
+    },
+  })
+  .meta({ id: "BookmarkInfo", description: "A bookmark in the outline panel." });
+
 export const FieldSettings = z
   .object({
     readOnly: z.boolean(),
@@ -116,7 +156,10 @@ export const InfoResponse = z
       custom: z.record(z.string(), z.string()).describe("Custom fields set with setMetadata (or by other tools)."),
       })
       .meta({ id: "DocumentMetadata" }),
-    pages: z.array(PageInfo),
+    pages: z.array(DocumentPage),
+    bookmarks: z.array(BookmarkInfo).describe("The outline panel's bookmarks, nested."),
+    bookmarksTruncated: z.boolean().describe("Whether the document has more bookmarks than are listed (10,000)."),
+    annotationsOmitted: z.number().int().describe("Links and annotations past the 20,000 listed per request."),
     form: z
       .object({
         hasXFA: z.boolean(),

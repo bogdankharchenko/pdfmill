@@ -14,7 +14,7 @@ import { CreateRequest, EditRequest, ExtractRequest, ImagesRequest, InfoRequest,
 import { type Output, type PutTarget, R2Key, pageSize } from "./schemas";
 import { signedUrl, timingSafeEqual, verifySignature } from "./signing";
 import { imageKind } from "./images";
-import { type PdfImageEntry, decodable, imageFile, inventory } from "./pdfImages";
+import { type PdfImageEntry, decodable, decodeLimit, imageFile, inventory } from "./pdfImages";
 import { type Ctx, type Upload, assignRefs, findUpload, loadPdf, looksLikePdf, openPdf, readAhead, readSource } from "./sources";
 
 type App = { Bindings: Env };
@@ -378,10 +378,14 @@ app.post("/pdf/images", async (c) => {
   const found = inventory(doc, [...new Set(pageIndices)]);
   const images = c.env.IMAGES;
   const canConvert = images !== undefined;
-  const available = (e: PdfImageEntry) =>
-    e.form === "jpeg" ||
-    (decodable(e) && (req.format === "original" || canConvert)) ||
-    (e.form === "cmyk-jpeg" && canConvert && req.format === "jpeg");
+  const noBinding = "this deployment has no IMAGES binding to convert it to JPEG";
+  /** Why ids can't return a picture in the requested format, or undefined when they can. */
+  const unavailable = (e: PdfImageEntry): string | undefined => {
+    if (e.form === "jpeg") return undefined;
+    if (e.form === "unsupported") return e.whyUnsupported ?? "stored in a form this API can't decode";
+    if (e.form === "cmyk-jpeg") return req.format !== "jpeg" ? 'a CMYK JPEG; ask with format "jpeg" to convert it' : canConvert ? undefined : noBinding;
+    return decodeLimit(e) ?? (req.format === "original" || canConvert ? undefined : noBinding);
+  };
 
   const asJpeg = async (input: Uint8Array, size?: { width: number; height: number }, quality = req.quality) => {
     if (!images) throw new HttpError(422, "This deployment has no IMAGES binding, so it can't convert pictures to JPEG");
@@ -417,8 +421,15 @@ app.post("/pdf/images", async (c) => {
       bitsPerComponent: e.bitsPerComponent,
       filter: e.filter,
       alpha: e.alpha,
-      available: available(e),
+      available: true,
     };
+    const reason = unavailable(e);
+    if (reason) {
+      info.available = false;
+      info.reason = reason;
+      // What this API can't return yet, so gaps show in the logs before anyone reports them.
+      console.log({ event: "pdf_image_unavailable", width: e.width, height: e.height, filter: e.filter, colorSpace: e.colorSpace, bitsPerComponent: e.bitsPerComponent, reason });
+    }
     const pixels = e.form === "pixels" ? e.width * e.height : 0;
     if (
       req.preview &&

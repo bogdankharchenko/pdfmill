@@ -6577,6 +6577,10 @@
             "type": "boolean",
             "description": "Whether ids can return it in the requested format."
           },
+          "reason": {
+            "description": "When available is false, why: e.g. \"JPEG 2000 (JPXDecode), which this API can't decode\" or \"4000 × 2500 pixels, more than the 2000000 this API decodes\".",
+            "type": "string"
+          },
           "preview": {
             "$ref": "#/components/schemas/ImagePreview"
           }

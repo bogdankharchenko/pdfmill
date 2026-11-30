@@ -173,6 +173,31 @@ describe("/pdf/images", () => {
     }
   });
 
+  it("says why a picture can't be returned, in the list and when asked for it", async () => {
+    const doc = await PDFDocument.create();
+    doc.addPage([612, 792]);
+    const picture = (dict: Record<string, unknown>, data: Uint8Array | string = new Uint8Array(64)) =>
+      doc.context.register(doc.context.stream(data, { Type: "XObject", Subtype: "Image", Width: 640, Height: 480, ColorSpace: "DeviceRGB", BitsPerComponent: 8, ...dict }));
+    const cases = [
+      [picture({ Filter: "JPXDecode" }), "JPEG 2000 (JPXDecode), which this API can't decode"],
+      [picture({ Filter: "CCITTFaxDecode", ColorSpace: "DeviceGray", BitsPerComponent: 1 }), "a black-and-white scan (CCITTFaxDecode), which this API can't decode"],
+      [picture({ Filter: ["FlateDecode", "DCTDecode"] }), "a JPEG stored as FlateDecode + DCTDecode, which this API can't undo"],
+      [picture({ Filter: "FlateDecode", BitsPerComponent: 3 }), "3 bits per colour sample, which this API can't decode"],
+      [(await doc.embedJpg(fixture("TEST_CMYK"))).ref, 'a CMYK JPEG; ask with format "jpeg" to convert it'],
+    ] as const;
+    cases.forEach(([ref], i) => drawRef(doc, 0, ref, 64, 48, 70 * i, 0));
+    const ids = cases.map(([ref]) => ref.objectNumber);
+    const res = await images({ source: { base64: b64(await doc.save()) }, ids, format: "original", store: false });
+    expect(res.images.map((i) => [i.id, i.available, i.reason])).toEqual(cases.map(([ref, reason]) => [ref.objectNumber, false, reason]));
+    // Asked for by id, each says the same; the CMYK JPEG keeps its own message about the format.
+    expect(res.files!.slice(0, 4).map((f) => (f as { error: string }).error)).toEqual(cases.slice(0, 4).map(([ref, reason]) => `Image ${ref.objectNumber} can't be returned: ${reason}`));
+    expect(res.files![4]).toMatchObject({ error: expect.stringContaining('format "jpeg"') });
+    // A listing for JPEG files converts the CMYK one, so only it becomes available.
+    const asJpeg = await images({ source: { base64: b64(await doc.save()) } });
+    expect(asJpeg.images.filter((i) => i.available).map((i) => i.id)).toEqual([ids[4]]);
+    expect(asJpeg.images.every((i) => i.available === (i.reason === undefined))).toBe(true);
+  });
+
   it("opens a PDF locked only against editing without a password", async () => {
     const { bytes, refs } = await brochure();
     const locked = await json(post("/pdf/edit", { source: { base64: b64(bytes) }, operations: [{ op: "encrypt", ownerPassword: "owner-secret", algorithm: "AES-128" }] }));
@@ -472,8 +497,9 @@ describe("/pdf/images with hostile PDFs", () => {
     );
     drawRef(doc, 0, huge, 400, 250);
     const res = await images({ source: { base64: b64(await doc.save()) }, ids: [huge.objectNumber], format: "original", store: false });
-    expect(res.images[0]).toMatchObject({ id: huge.objectNumber, width: 4000, height: 2500, available: false });
-    expect(res.files![0]).toMatchObject({ id: huge.objectNumber, error: expect.stringContaining("more than the 2000000") });
+    const reason = "4000 × 2500 pixels, more than the 2000000 this API decodes";
+    expect(res.images[0]).toMatchObject({ id: huge.objectNumber, width: 4000, height: 2500, available: false, reason });
+    expect(res.files![0]).toMatchObject({ id: huge.objectNumber, error: `Image ${huge.objectNumber} can't be returned: ${reason}` });
   });
 
   it("lists a 4-megapixel picture stored as raw pixels as unavailable", async () => {

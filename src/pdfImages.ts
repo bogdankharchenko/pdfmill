@@ -63,6 +63,8 @@ export interface PdfImageEntry {
   alpha: boolean;
   /** "jpeg": stored as a browser-ready JPEG; "pixels": decoded here into a PNG; "cmyk-jpeg": a CMYK JPEG; "unsupported": none of these. */
   form: "jpeg" | "cmyk-jpeg" | "pixels" | "unsupported";
+  /** When form is "unsupported": why, in words for the reply, e.g. "JPEG 2000 (JPXDecode), which this API can't decode". */
+  whyUnsupported?: string;
   stream: PDFStream;
   color: ColorInfo;
 }
@@ -449,17 +451,30 @@ function describe(id: number, page: number, stream: PDFStream): PdfImageEntry | 
     // array (inverted colours) or a palette means the bytes alone would be
     // wrong. A CMYK JPEG usually carries [1 0 …] only because PDF reads its
     // samples inverted, which a JPEG decoder already undoes from the file.
-    if (color.palette) entry.form = "unsupported";
+    if (color.palette) entry.whyUnsupported = "a JPEG with a colour palette, which this API can't apply";
     else if (color.components === 4) entry.form = "cmyk-jpeg";
-    else if (decodeArray instanceof PDFArray) entry.form = "unsupported";
-    else if (color.components === 1 || color.components === 3 || color.components === null) entry.form = "jpeg";
+    else if (decodeArray instanceof PDFArray) entry.whyUnsupported = "a JPEG with inverted colours (a Decode array), which this API can't apply";
+    else entry.form = "jpeg";
     return entry;
   }
-  const decodable = filters.every((f) => ["FlateDecode", "LZWDecode", "RunLengthDecode", "ASCIIHexDecode", "ASCII85Decode"].includes(f));
-  const okBits = color.palette ? [1, 2, 4, 8].includes(bits) : [1, 2, 4, 8, 16].includes(bits);
-  const okColor = color.palette !== undefined || color.components === 1 || color.components === 3 || color.components === 4;
-  if (decodable && okBits && okColor && stream instanceof PDFRawStream) entry.form = "pixels";
+  const unknown = filters.find((f) => !PIXEL_FILTERS.includes(f));
+  if (unknown) entry.whyUnsupported = filterReason(unknown, filters);
+  else if (!(color.palette ? [1, 2, 4, 8] : [1, 2, 4, 8, 16]).includes(bits)) entry.whyUnsupported = `${bits} bits per colour sample, which this API can't decode`;
+  else if (!color.palette && color.components === null) entry.whyUnsupported = `the ${color.name} colour space, which this API can't decode`;
+  else if (!(stream instanceof PDFRawStream)) entry.whyUnsupported = "stored in a form this API can't decode";
+  else entry.form = "pixels";
   return entry;
+}
+
+/** Filters this API decodes into pixels. */
+const PIXEL_FILTERS = ["FlateDecode", "LZWDecode", "RunLengthDecode", "ASCIIHexDecode", "ASCII85Decode"];
+
+/** Why a picture stored with `unknown` (one of its `filters`) can't be returned. */
+function filterReason(unknown: string, filters: string[]): string {
+  if (unknown === "JPXDecode") return "JPEG 2000 (JPXDecode), which this API can't decode";
+  if (unknown === "JBIG2Decode" || unknown === "CCITTFaxDecode") return `a black-and-white scan (${unknown}), which this API can't decode`;
+  if (unknown === "DCTDecode") return `a JPEG stored as ${filters.join(" + ")}, which this API can't undo`;
+  return `stored with ${unknown}, which this API can't decode`;
 }
 
 function colorInfo(cs: unknown, depth = 0): ColorInfo {
@@ -507,20 +522,22 @@ export async function imageFile(entry: PdfImageEntry): Promise<{ bytes: Uint8Arr
     if (bytes[0] !== 0xff || bytes[1] !== 0xd8) throw new HttpError(422, `Image ${entry.id} is not a readable JPEG`);
     return { bytes, mimeType: "image/jpeg" };
   }
-  if (entry.form !== "pixels") throw new HttpError(422, `Image ${entry.id} is stored in a form this API can't decode (${entry.filter ?? "no filter"}, ${entry.colorSpace})`);
-  if (entry.width * entry.height > MAX_DECODE_PIXELS) {
-    throw new HttpError(422, `Image ${entry.id} is ${entry.width} × ${entry.height} pixels, more than the ${MAX_DECODE_PIXELS} this API decodes`);
-  }
-  if (sampleBytes(entry) > MAX_DECODE_BYTES) {
-    throw new HttpError(422, `Image ${entry.id} decodes to more than the ${MAX_DECODE_BYTES} bytes this API decodes`);
-  }
+  const refusal = entry.form === "pixels" ? decodeLimit(entry) : (entry.whyUnsupported ?? "stored in a form this API can't decode");
+  if (refusal) throw new HttpError(422, `Image ${entry.id} can't be returned: ${refusal}`);
   const { channels, pixels } = toPixels(entry);
   return { bytes: await encodePng(pixels, entry.width, entry.height, channels), mimeType: "image/png" };
 }
 
 /** Whether a picture can be decoded into a PNG here, within this API's limits. */
 export function decodable(entry: PdfImageEntry): boolean {
-  return entry.form === "pixels" && entry.width * entry.height <= MAX_DECODE_PIXELS && sampleBytes(entry) <= MAX_DECODE_BYTES;
+  return entry.form === "pixels" && decodeLimit(entry) === undefined;
+}
+
+/** Why a picture's pixels are past what this API decodes, or undefined when they aren't. */
+export function decodeLimit(entry: PdfImageEntry): string | undefined {
+  if (entry.width * entry.height > MAX_DECODE_PIXELS) return `${entry.width} × ${entry.height} pixels, more than the ${MAX_DECODE_PIXELS} this API decodes`;
+  if (sampleBytes(entry) > MAX_DECODE_BYTES) return `samples that decode to more than the ${MAX_DECODE_BYTES} bytes this API decodes`;
+  return undefined;
 }
 
 /** The bytes a picture's samples take once decoded. */

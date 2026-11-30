@@ -228,6 +228,10 @@ const PdfImageInfo = z
     filter: z.string().nullable().describe('How it is stored, e.g. "DCTDecode" (JPEG) or "FlateDecode".'),
     alpha: z.boolean().describe("Whether it has a transparency mask. Files leave the mask out."),
     available: z.boolean().describe("Whether ids can return it in the requested format."),
+    reason: z
+      .string()
+      .optional()
+      .describe('When available is false, why: e.g. "JPEG 2000 (JPXDecode), which this API can\'t decode" or "4000 × 2500 pixels, more than the 2000000 this API decodes".'),
     preview: ImagePreview.optional(),
   })
   .meta({ id: "PdfImageInfo" });

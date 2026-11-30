@@ -354,9 +354,9 @@ app.post("/pdf/extract", async (c) => {
 /** Bytes the Images binding takes as input. */
 const MAX_IMAGES_INPUT = 20 * 1024 * 1024;
 /** Pixels decoded for previews in one request, so a page of huge raw pictures can't eat the CPU budget. */
-const MAX_PREVIEW_PIXELS = 24_000_000;
-/** Bytes of pictures sent back inline (base64) in one reply; past it, ask with "store". */
-const MAX_INLINE_BYTES = 24 * 1024 * 1024;
+const MAX_PREVIEW_PIXELS = 12_000_000;
+/** Bytes of pictures sent back inline (base64, a third larger, held in the reply's JSON) in one reply; past it, ask with "store". */
+const MAX_INLINE_BYTES = 12 * 1024 * 1024;
 
 app.post("/pdf/images", async (c) => {
   const { body, uploads } = await readRequest(c);

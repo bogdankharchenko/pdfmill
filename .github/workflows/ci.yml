@@ -26,6 +26,8 @@ jobs:
       - run: npm run typecheck
       # Fails if openapi.json is out of date; run `npm run openapi` and commit the result.
       - run: npm test
+      # How much memory /pdf/images takes to list hostile PDFs, measured in Node.
+      - run: npm run test:memory
       # Checks openapi.json against the OpenAPI rules most tools enforce (Spectral's oas ruleset).
       - run: npm run lint:openapi
       - name: Build the Worker bundle
